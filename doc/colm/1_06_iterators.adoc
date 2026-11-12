@@ -1,10 +1,11 @@
+[[iterators]]
 = Iterators
 
 A `for` loop can visit the trees inside a tree. The trees come from a
-grammar, which xref:3_02_parse.adoc[the parsing chapter] covers, and the
-loops here use the patterns of xref:3_03_match.adoc[the patterns chapter].
-This chapter covers loops over a tree, rewriting a tree from inside such a
-loop, colm's built-in iterators, and iterators that a program defines.
+grammar, which xref:3_02_parse.adoc#parsing[the parsing chapter] covers, and
+the loops here use the patterns of xref:3_03_match.adoc#patterns[the patterns
+chapter]. This chapter covers loops over a tree, rewriting a tree from inside
+such a loop, colm's built-in iterators, and iterators that a program defines.
 
 == Loops over a tree
 
@@ -16,12 +17,16 @@ The type `T` can be a repetition, such as `+item*+`. A list is its first item
 and the rest of the list, which is a list too, down to an empty list at the
 end. So the loop visits each list in `S`, and each rest of it.
 
-`S` must not be nil: check a parse's result before looping over it.
+A loop over a nil tree stops the program: it prints
+`fatal: for loop over a nil tree` and exits with status 1. When a C or {cpp}
+host runs the program, as in xref:8_01_embedding.adoc#embedding[the embedding
+chapter], the host's process ends too. So check a parse's result before
+looping over it.
 
 This program reads groups of words in parentheses. A group can hold groups of
 its own:
 
-[source,chapel]
+[source,colm]
 .iter_tree.lm
 ----
 include::code/iter_tree.lm[]
@@ -64,7 +69,7 @@ variable, or over a field of a struct, are lost: the loop works on a copy.
 This program reads a list of colors, which can hold lists of their own. It
 replaces each `green` with two colors, and each `lime` with `red`:
 
-[source,chapel]
+[source,colm]
 .iter_rewrite.lm
 ----
 include::code/iter_rewrite.lm[]
@@ -115,7 +120,7 @@ lists section] covers.
 This program reads commands, each a name and some arguments, and loops over
 their parts with each iterator:
 
-[source,chapel]
+[source,colm]
 .iter_builtin.lm
 ----
 include::code/iter_builtin.lm[]
@@ -160,7 +165,7 @@ caller's tree through the loop variable, make the parameter a `ref`.
 This program defines an iterator that yields each setting's name, and then
 its value:
 
-[source,chapel]
+[source,colm]
 .iter_user.lm
 ----
 include::code/iter_user.lm[]
@@ -180,7 +185,7 @@ the trees of `T` from the bottom up: the trees inside a tree come before the
 tree itself. Its parameter is a `ref<any>`, so it can be given a tree of any
 type, and the loop over it can change that tree:
 
-[source,chapel]
+[source,colm]
 .iter_bottom_up.lm
 ----
 include::code/iter_bottom_up.lm[]

@@ -1,3 +1,4 @@
+[[list-map-struct-alias]]
 = List, Map, Struct and alias
 
 Next to the basic types, there are the normal things that we can expect from scripting languages.
@@ -5,7 +6,7 @@ As colm is static and strong typed, it is very convenient to use alias as well.
 
 An example is probably much clearer than 1000 loc.
 
-[source,chapel]
+[source,colm]
 .poker.lm
 ----
 include::code/poker.lm[]
@@ -28,7 +29,7 @@ The sections below describe each in turn: structs, which also introduce
 A struct groups named fields. `struct Name`, then its fields, each
 `Name: Type`, then `end`, defines one:
 
-[source,chapel]
+[source,colm]
 ----
 struct point
 	X: int
@@ -49,12 +50,12 @@ Structs are shared, as xref:2_00_types.adoc#sharing[the types chapter] says,
 so a function can change a struct passed to it.
 
 A struct can also hold `lex` blocks, tokens and defs. Passed to `parse`, it
-is a parsing context, the subject of xref:3_04_undo.adoc[the context chapter].
-`context` is another keyword for `struct`.
+is a parsing context, the subject of xref:3_04_undo.adoc#context[the context
+chapter]. `context` is another keyword for `struct`.
 
 This program builds a route of stops, each a struct that holds the next:
 
-[source,chapel]
+[source,colm]
 .struct_route.lm
 ----
 include::code/struct_route.lm[]
@@ -100,12 +101,17 @@ are.
 A list can't change inside a `for` over it: that is a compile error,
 `reference active, cannot write to object`.
 
+A list variable is nil until it is given a list, with `new`. A `for` over a
+nil list stops the program, as a loop over a nil tree does
+(xref:1_06_iterators.adoc#iterators[the iterators chapter]): it prints
+`fatal: for loop over a nil list` and exits with status 1.
+
 `argv` is a `list<str>`, as xref:1_00_language_overview.adoc#exit[the
 language overview] shows.
 
 This program uses a list as a queue:
 
-[source,chapel]
+[source,colm]
 .list_queue.lm
 ----
 include::code/list_queue.lm[]
@@ -143,9 +149,13 @@ expressions chapter] says.
 
 A map can't change inside a `for` over it.
 
+A map variable is nil until it is given a map, with `new`, and a `for` over a
+nil map stops the program the same way: it prints
+`fatal: for loop over a nil map` and exits with status 1.
+
 This program counts the words in its arguments:
 
-[source,chapel]
+[source,colm]
 .map_count.lm
 ----
 include::code/map_count.lm[]

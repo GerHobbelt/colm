@@ -24,6 +24,7 @@ EXTRA_DIST = \
 	btpat1.lm \
 	btscan1.lm \
 	btscan2.lm \
+	builddir1.lm \
 	call1.lm \
 	collect.lm \
 	commitbt.lm \
@@ -79,6 +80,7 @@ EXTRA_DIST = \
 	forloop4.lm \
 	forloop5.lm \
 	forloop6.lm \
+	forloop7.lm \
 	func1.lm \
 	func2.lm \
 	func3.lm \
@@ -100,6 +102,14 @@ EXTRA_DIST = \
 	inpush1.lm \
 	inpushbt1.lm \
 	island.lm \
+	itemtype1.lm \
+	itemtype2.lm \
+	itemtype3.lm \
+	itemtype4.lm \
+	itemtype5.lm \
+	itemtype6.lm \
+	itemtype7.lm \
+	itemtype8.lm \
 	lhs1.lm \
 	liftattrs.lm \
 	list1.lm \

@@ -1,3 +1,4 @@
+[[lexing]]
 = Lexical analysis
 
 A colm program that parses text has two parts that work together. The
@@ -9,7 +10,7 @@ This chapter covers the scanner: how to define tokens, how to give a pattern
 a name, how the scanner picks a token when several patterns match, how to scan
 different parts of the input with different patterns, and how to run code
 when a token is read. The grammar itself, written with `def`, is the subject
-of xref:3_02_parse.adoc[the parsing chapter].
+of xref:3_02_parse.adoc#parsing[the parsing chapter].
 
 == Tokens, ignores and literals
 
@@ -30,7 +31,7 @@ reports an `unknown type` error for one that isn't.
 This program reads a list of words and numbers, which can be grouped in
 parentheses, and skips whitespace and comments that start with `+#+`:
 
-[source,chapel]
+[source,colm]
 .lex_basics.lm
 ----
 include::code/lex_basics.lm[]
@@ -177,7 +178,7 @@ Colm has names for common sets of characters:
 Text in a pattern has to be quoted. A bare word is a name. `rl` gives a
 pattern a name, so that other patterns can use it:
 
-[source,chapel]
+[source,colm]
 ----
 rl letter /alpha | '_'/
 ----
@@ -193,7 +194,7 @@ one, and in both cases the patterns that follow it can use it.
 In this program, the `id` token is made from the `letter` pattern and the
 `digit` set, and the `version` token is made from the `number` token:
 
-[source,chapel]
+[source,colm]
 .lex_rl.lm
 ----
 include::code/lex_rl.lm[]
@@ -229,7 +230,7 @@ A literal is a pattern too, and the same rules apply to it. This matters for
 keywords, which usually match the identifier pattern as well. This program
 has a keyword, `if`, and three tokens whose patterns overlap:
 
-[source,chapel]
+[source,colm]
 .lex_choose.lm
 ----
 include::code/lex_choose.lm[]
@@ -270,7 +271,7 @@ whole, but `+x -- y+` removes text with a match of `y` anywhere in it, so
 
 This program reads comments, strings in triple quotes, and words:
 
-[source,chapel]
+[source,colm]
 .lex_comment.lm
 ----
 include::code/lex_comment.lm[]
@@ -335,7 +336,7 @@ With a `+#+` token and an ignore pattern for `+#+` followed by letters,
 In this program, `x` is text to ignore, and also a letter that `word`
 matches:
 
-[source,chapel]
+[source,colm]
 .lex_skip.lm
 ----
 include::code/lex_skip.lm[]
@@ -368,7 +369,7 @@ The scanner chooses from all the patterns of the `lex` block, whether or not
 the parser can use the token that wins. In this program, `if` is a keyword
 again, and the grammar wants identifiers:
 
-[source,chapel]
+[source,colm]
 ----
 lex
 	literal `if
@@ -400,7 +401,7 @@ This program reads settings, one to a line. A setting is a name, an `=`, and
 then the rest of the line, whatever it holds. The name and the `=` are in the
 first region. The value and the line break are in the second region:
 
-[source,chapel]
+[source,colm]
 .lex_regions.lm
 ----
 include::code/lex_regions.lm[]
@@ -487,11 +488,23 @@ When the action starts, the matched text is still in the input. In the action:
   text. `T` doesn't have to be the token that matched.
 * `+input->push( Token )+` puts a token back at the front of the input. The
   parser gets it next.
+* [[push-ignore]]`+input->push_ignore( Tree )+` puts a token or tree back at
+  the front of the input as ignored text. The parser doesn't get it as a
+  token, but the tree keeps it, and printing the tree prints it. Like the
+  ignored text the scanner reads, it belongs to the token before it, or to the
+  first token at the start of the input, as
+  xref:3_03_match.adoc#changing[Changing a tree] explains. It takes a token,
+  such as one `make_token` makes, or a tree, such as one a parse makes, but
+  not a string.
 
 An action that pulls the text and pushes nothing drops the token, so the
 parser never sees it. An action has to pull the matched text, though: if it
 doesn't, the scanner matches the same text again, and runs the action again,
 without end.
+
+Each push puts its token or tree at the front of the input, ahead of what was
+pushed before it, so when an action pushes more than one, the last one pushed
+is read first.
 
 An action can declare variables of its own. To use a variable declared at
 the top of the program, the variable has to be declared with `global`. A
@@ -503,7 +516,7 @@ This program reads shell-style here-documents. `cat << END` starts one, and it
 runs up to the first line that is `END` and nothing else. The word after `<<`
 picks the line that ends the document, so the end can't be a fixed pattern:
 
-[source,chapel]
+[source,colm]
 .lex_heredoc.lm
 ----
 include::code/lex_heredoc.lm[]
@@ -534,3 +547,41 @@ the line with the stored name. If they are the same, it pushes the line as a
 line of each document. Without it, the scanner would skip them after the `nl`,
 since the first region ignores spaces, and the first line would be printed as
 `Dear reader,`.
+
+An action can also decide that what it matched is ignored text, which a
+pattern alone can't always tell. This program reads assignments, one to a
+line. A line break ends an assignment, unless a parenthesis is open, so an
+expression in parentheses can go on over more than one line. A pattern can't
+count parentheses, so neither an `ignore` nor a `token` pattern can tell the
+line breaks apart:
+
+[source,colm]
+.lex_join.lm
+----
+include::code/lex_join.lm[]
+----
+
+It reads this input:
+
+----
+include::code/lex_join.in[]
+----
+
+and prints:
+
+----
+include::code/lex_join.exp[]
+----
+
+The actions of `lparen` and `rparen` count the open parentheses in the global
+`Depth`, and push their tokens back unchanged. The action of `nl` pulls the
+line break. If a parenthesis is open, it puts the line break back with
+`push_ignore`, as a `ws`, so the parser never gets it. Otherwise the action
+pushes the line break as an `nl`, which ends the assignment. Pushed as an `nl`
+inside the parentheses, the line break would reach the parser where the
+grammar has no place for it, and the parse would fail, with
+`<stdin>:1:13: parse error`.
+
+`$A.id` leaves out the space after the name, and `$A.expr` keeps the line
+break inside the expression, since only the ignored text at the ends of a tree
+is dropped.

@@ -1,7 +1,7 @@
-Commandline
-===========
+[[command-line]]
+= Commandline
 
-Let's start colm with the '--help' command line argument.
+Let's start colm with the `--help` command line argument.
 
 ----
 $ ./colm --help
@@ -29,16 +29,18 @@ general:
    --ebnf               print EBNF for railroad diagram
    -d                   print verbose debug information
    -B <path>
-       Run Colm from the build directory. Use this when building from source
-       and using the resulting binary without installing it. Colm will attempt
-       to detect when it is run from the build directory. This flag lets the
-       user be explicit about it. The detection method is specific to the OS
-       and can fail. The path given should be the root of the build directory,
-       eg what would be returned by ABS_TOP_BUILDDIR (directory where src is).
+       Run Colm from an autotools build directory. Use this when building from
+       source and using the resulting binary without installing it. Colm will
+       attempt to detect when it is run from the build directory. This flag
+       lets the user be explicit about it. The detection method is specific to
+       the OS and can fail. The path given should be the root of the build
+       directory, the one that holds libtool and src. A colm built by CMake
+       supports neither -B nor the detection, and has to be installed before
+       it can compile programs.
 ----
 
 colm compiles a `.lm` program to an executable, named after the program unless
 `-o` gives another name. With `-c` it writes the C parse object instead, and
 with `-e`, `-x` and `-m` it also writes the C++ export header, export code and
-commit code. link:8_01_embedding.html[Embedding colm in C and {cpp}] covers
-these, and `-b` and `-E`.
+commit code. xref:8_01_embedding.adoc#embedding[Embedding colm in C and {cpp}]
+covers these, and `-b` and `-E`.

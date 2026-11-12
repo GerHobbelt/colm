@@ -1,11 +1,12 @@
+[[parsing]]
 = Grammars and parsing
 
-The scanner, the subject of xref:3_01_lex.adoc[the lexing chapter], breaks
-the input into tokens. The parser builds a tree from the tokens, following a
-grammar. This chapter covers the grammar, written with `def`, and the `parse`
-statement, which runs the parser. It then explains how the parser chooses
-when the grammar allows more than one tree, and the ways a program can steer
-that choice: precedence, `reject`, `commit` and `redef`.
+The scanner, the subject of xref:3_01_lex.adoc#lexing[the lexing chapter],
+breaks the input into tokens. The parser builds a tree from the tokens,
+following a grammar. This chapter covers the grammar, written with `def`, and
+the `parse` statement, which runs the parser. It then explains how the parser
+chooses when the grammar allows more than one tree, and the ways a program can
+steer that choice: precedence, `reject`, `commit` and `redef`.
 
 == Grammars
 
@@ -15,7 +16,7 @@ productions, separated by `|`. A production is a list of elements in square
 brackets. An element is a token's name, a literal in its backtick form, or
 the name of a def, including the def being defined:
 
-[source,chapel]
+[source,colm]
 ----
 def term
 	[id `* term]
@@ -64,8 +65,8 @@ A child that isn't in the production of `T` is nil, so a test such as
 it and compare its text with `""`.
 
 A name after a production's closing bracket, as in `+[id] :Id+`, names the
-production. The `switch` statement, in xref:3_03_match.adoc[the chapter on
-patterns], uses these names.
+production. The `switch` statement, in xref:3_03_match.adoc#patterns[the
+chapter on patterns], uses these names.
 
 A def can't have a colm keyword as its name. `list` is one, so `def list` is a
 parse error.
@@ -75,7 +76,7 @@ colon, and tasks separated by commas. A task is some words, an optional `!`
 that marks it as urgent, and optional steps, in parentheses. The steps are
 tasks too:
 
-[source,chapel]
+[source,colm]
 .parse_def.lm
 ----
 include::code/parse_def.lm[]
@@ -106,7 +107,7 @@ parser in order. An item can be `stdin`, a string, a `str` or `int` value, or
 a tree, which is sent as its text. `+NAME: TYPE = parse TYPE[ ... ]+` does the
 same. The type can be a repetition:
 
-[source,chapel]
+[source,colm]
 ----
 S: str = "cd"
 I: int = 42
@@ -117,11 +118,11 @@ parse Words: word*[ "p q r" ]
 
 When the input doesn't form a tree of the type, the result is nil, and
 `error` holds a message such as `<stdin>:2:4: parse error`.
-xref:8_04_error_handling.adoc[The error handling chapter] says where the
-message points. `parse` ends the input after the last item, so the whole
-input must form one tree of the type. A program can also send a parser its
-input a piece at a time, and end the input itself, as
-xref:3_06_send.adoc[the chapter on send] explains.
+xref:8_04_error_handling.adoc#error-handling[The error handling chapter] says
+where the message points. `parse` ends the input after the last item, so the
+whole input must form one tree of the type. A program can also send a parser
+its input a piece at a time, and end the input itself, as
+xref:3_06_send.adoc#send[the chapter on send] explains.
 
 === Stopping early
 
@@ -133,7 +134,7 @@ In this program, a header says what the rest of the input holds, words or
 numbers. The program reads the header with `parse_stop`, and then the rest
 with the grammar the header picks:
 
-[source,chapel]
+[source,colm]
 .parse_stop.lm
 ----
 include::code/parse_stop.lm[]
@@ -171,7 +172,7 @@ This program reads the settings of xref:3_01_lex.adoc#regions[`lex_regions`],
 and parses each value again, as a list of numbers. A third region holds the
 tokens for the list:
 
-[source,chapel]
+[source,colm]
 .parse_reparse.lm
 ----
 include::code/parse_reparse.lm[]
@@ -236,7 +237,7 @@ Some things follow from this:
   grammar, given `x y y ;`, the parser first takes `x` as a `b`, and then
   fails at the second `y`. It backs up into `b`, and takes `x y` instead:
 +
-[source,chapel]
+[source,colm]
 ----
 def b
 	[`x]
@@ -256,7 +257,7 @@ In C, `+a * b;+` is a declaration if `a` names a type, and a multiplication
 otherwise. This program reads both kinds of statement, and prefers the
 declaration:
 
-[source,chapel]
+[source,colm]
 .parse_order.lm
 ----
 include::code/parse_order.lm[]
@@ -305,7 +306,7 @@ minus sign in front of an expression, `+[`- expr]+`, has the level of `-`, so
 This program gives four operators the usual levels, and adds `^` for powers
 and `<` for comparisons:
 
-[source,chapel]
+[source,colm]
 .parse_prec.lm
 ----
 include::code/parse_prec.lm[]
@@ -332,12 +333,12 @@ left, whatever the order of the productions of `expr`. `++1 + 2 * 3++` is then
 A production can have an action: a block of code after it, which runs when
 the parser reduces by the production. In the action, `$r1` is the text of the
 production's first element, and `$lhs` the text of the whole production.
-xref:3_05_reduction.adoc[The reductions chapter] covers actions, `r1` to `rN`,
-`lhs` and attributes in full.
+xref:3_05_reduction.adoc#reductions[The reductions chapter] covers actions,
+`r1` to `rN`, `lhs` and attributes in full.
 
 Actions run on alternatives that the parser later abandons, and run again
 when it retries them. What they print stays printed. What they change in
-global or context data is undone, as xref:3_04_undo.adoc[the context
+global or context data is undone, as xref:3_04_undo.adoc#context[the context
 chapter] explains.
 
 `reject` in an action makes the reduction a parse error. The parser backs up
@@ -348,7 +349,7 @@ An IPv4 address and a version number look alike: four numbers, with dots
 between them. In an address, each number is at most 255. This program tells
 the two apart with `reject`:
 
-[source,chapel]
+[source,colm]
 .parse_reject.lm
 ----
 include::code/parse_reject.lm[]
@@ -380,7 +381,7 @@ production with `commit` drops every alternative the parser has kept so far,
 in the whole parse, not only inside the production. After that, a parse
 error fails the parse instead of backing up past the commit:
 
-[source,chapel]
+[source,colm]
 ----
 def b
 	[`x]
@@ -410,7 +411,7 @@ This program has the grammar of `parse_order`, with `commit` on both
 productions of `statement`, and an action on each that prints the statement.
 Its last statement has an error:
 
-[source,chapel]
+[source,colm]
 .parse_commit.lm
 ----
 include::code/parse_commit.lm[]
@@ -448,7 +449,7 @@ more than once, and `+[...]+` then stands for the productions of the last
 This program is `parse_order`, with `statement` defined as an expression
 only, and then redefined, with a declaration first:
 
-[source,chapel]
+[source,colm]
 .parse_redef.lm
 ----
 include::code/parse_redef.lm[]
