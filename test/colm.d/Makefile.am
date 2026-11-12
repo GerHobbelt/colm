@@ -26,6 +26,14 @@ EXTRA_DIST = \
 	btscan2.lm \
 	builddir1.lm \
 	call1.lm \
+	cast1.lm \
+	cast2.lm \
+	cast3.lm \
+	cast4.lm \
+	cast5.lm \
+	cast6.lm \
+	cast7.lm \
+	cast8.lm \
 	collect.lm \
 	commitbt.lm \
 	comperr1.lm \
@@ -56,6 +64,8 @@ EXTRA_DIST = \
 	ctxtype4.lm \
 	ctxtype5.lm \
 	ctxtype6.lm \
+	ctxvar1.lm \
+	ctxvarmsg1.lm \
 	decl1.lm \
 	decl2.lm \
 	decl3.lm \
@@ -88,6 +98,7 @@ EXTRA_DIST = \
 	exit22.lm \
 	export1.lm \
 	export2.lm \
+	exportnil1.lm \
 	ext1.lm \
 	factor1.lm \
 	factor2.lm \
@@ -95,6 +106,10 @@ EXTRA_DIST = \
 	factor4.lm \
 	factor5.lm \
 	factor6.lm \
+	forarg1.lm \
+	forarg2.lm \
+	forarg3.lm \
+	forarg4.lm \
 	forloop1.lm \
 	forloop2.lm \
 	forloop3.lm \
@@ -108,6 +123,16 @@ EXTRA_DIST = \
 	forvar4.lm \
 	forvar5.lm \
 	forvar6.lm \
+	forvar7.lm \
+	forvar8.lm \
+	forvar9.lm \
+	forvar10.lm \
+	forvar11.lm \
+	forvar12.lm \
+	forvar13.lm \
+	forvar14.lm \
+	forvar15.lm \
+	forvar16.lm \
 	func1.lm \
 	func2.lm \
 	func3.lm \
@@ -208,7 +233,9 @@ EXTRA_DIST = \
 	nilmap1.lm \
 	nilmsg1.lm \
 	nilparser1.lm \
+	nilstr1.lm \
 	nilstream1.lm \
+	nilstrmsg1.lm \
 	noctx1.lm \
 	noctx2.lm \
 	noctx3.lm \
@@ -233,6 +260,9 @@ EXTRA_DIST = \
 	parsetree1.lm \
 	pointer1.lm \
 	postfix.lm \
+	preeof1.lm \
+	preeof2.lm \
+	preeof3.lm \
 	print1.lm \
 	prints.lm \
 	pull1.lm \
@@ -249,6 +279,7 @@ EXTRA_DIST = \
 	pushigneof2.lm \
 	pushloc.lm \
 	pushmixbt1.lm \
+	pushnil1.lm \
 	ragelambig1.lm \
 	ragelambig2.lm \
 	ragelambig3.lm \
@@ -266,11 +297,18 @@ EXTRA_DIST = \
 	redecl11.lm \
 	redecl12.lm \
 	rediv.lm \
+	reduceloc1.lm \
 	ref1.lm \
 	ref2.lm \
 	ref3.lm \
 	regignbt1.lm \
 	regignbt2.lm \
+	reject1.lm \
+	reject2.lm \
+	reject3.lm \
+	reject4.lm \
+	rejectmsg1.lm \
+	rejectmsg2.lm \
 	reor1.lm \
 	reor2.lm \
 	reparse.lm \

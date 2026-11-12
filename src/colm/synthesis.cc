@@ -439,6 +439,12 @@ UniqueType *LangVarRef::loadField( Compiler *pd, CodeVect &code,
 	if ( el->useGenericId )
 		code.appendHalf( el->generic->id );
 
+	/* The context instructions take a context struct's id. The field this,
+	 * the only field they load, is the parse's context, whatever it is, so it
+	 * gives 0. */
+	if ( el->inGetR == IN_LOAD_CONTEXT_R )
+		code.appendHalf( 0 );
+
 	if ( el->useOffset() ) {
 		/* Gets of locals and fields require offsets. Fake vars like token
 		 * data and lhs don't require it. */
@@ -615,6 +621,9 @@ void LangVarRef::loadContextObj( Compiler *pd, CodeVect &code,
 		 * dereferenced. */
 		code.append( IN_LOAD_CONTEXT_R );
 	}
+
+	/* The id of the context's struct, which the parse's context must have. */
+	code.appendHalf( structDef->structEl->id );
 
 	loadQualification( pd, code, rootObj->rootScope, lastPtrInQual, forWriting, true );
 }
@@ -1432,12 +1441,23 @@ UniqueType *LangTerm::evaluateNew( Compiler *pd, CodeVect &code ) const
 	return newUT;
 }
 
+/* A cast gives a copy of a tree under another tree type. Inside colm a str is
+ * a tree too, so a str can be cast, but nothing can be cast to one: the copy
+ * would keep the tree's ignores and children, which a str never frees, and a
+ * def has no text to give it. */
 UniqueType *LangTerm::evaluateCast( Compiler *pd, CodeVect &code ) const
 {
-	expr->evaluate( pd, code );
+	UniqueType *ut = typeRef->uniqueType;
+	if ( ut->typeId != TYPE_TREE || ut->langEl == pd->strLangEl )
+		error(loc) << "can only cast to a tree type" << endp;
+
+	UniqueType *exprUT = expr->evaluate( pd, code );
+	if ( exprUT->typeId != TYPE_TREE && exprUT->typeId != TYPE_REF )
+		error(loc) << "can only cast a tree" << endp;
+
 	code.append( IN_TREE_CAST );
-	code.appendHalf( typeRef->uniqueType->langEl->id );
-	return typeRef->uniqueType;
+	code.appendHalf( ut->langEl->id );
+	return ut;
 }
 
 void LangTerm::assignFieldArgs( Compiler *pd, CodeVect &code, UniqueType *replUT ) const
@@ -2667,6 +2687,49 @@ void LangStmt::compileForIter( Compiler *pd, CodeVect &code ) const
 	ObjectField **paramRefs = iterCall->langTerm->varRef->evaluateArgs(
 			pd, code, lookup, iterCall->langTerm->args );
 
+	/* A loop over a list or a map. Its iterator walks one kind, and gives the
+	 * values or the elements as they are stored. So the argument must be of
+	 * that kind, and the loop variable must take what the iterator gives. */
+	GenericType *generic = 0;
+	if ( iterImpl->useGenericId ) {
+		bool overMap = iterImpl->type == IterImpl::MapEl ||
+				iterImpl->type == IterImpl::MapVal;
+		bool overEls = iterImpl->type == IterImpl::ListEl ||
+				iterImpl->type == IterImpl::MapEl;
+		const char *kind = overMap ? "map" : "list";
+
+		LangVarRef *iterRef = iterCall->langTerm->varRef;
+		CodeVect unused;
+		UniqueType *argUT =
+				iterCall->langTerm->args->data[0]->expr->evaluate( pd, unused );
+		if ( argUT->typeId != TYPE_GENERIC ||
+				argUT->generic->typeId != ( overMap ? GEN_MAP : GEN_LIST ) )
+		{
+			error(iterRef->loc) << iterRef->name << " takes a " << kind << endp;
+		}
+
+		generic = argUT->generic;
+
+		if ( overEls ) {
+			if ( searchUT != generic->elUt ) {
+				error(loc) << "loop variable " << objField->name <<
+						" must have the " << kind << "'s element type" << endp;
+			}
+		}
+		else if ( !castAssignment( pd, unused, searchUT, 0, generic->valueUt ) ) {
+			/* With no iterator named, the element type selects the elements. */
+			if ( iterUT->iterDef->type == IterDef::Tree ) {
+				error(loc) << "loop variable " << objField->name <<
+						" must have the " << kind <<
+						"'s value type or its element type" << endp;
+			}
+			else {
+				error(loc) << "loop variable " << objField->name <<
+						" must have the " << kind << "'s value type" << endp;
+			}
+		}
+	}
+
 	if ( pd->revertOn )
 		code.append( iterImpl->inCreateWV );
 	else
@@ -2684,13 +2747,8 @@ void LangStmt::compileForIter( Compiler *pd, CodeVect &code ) const
 	if ( iterImpl->useSearchUT )
 		code.appendHalf( searchUT->langEl->id );
 
-	if ( iterImpl->useGenericId ) {
-		CodeVect unused; 
-		UniqueType *ut = 
-				iterCall->langTerm->args->data[0]->expr->evaluate( pd, unused );
-
-		code.appendHalf( ut->generic->id );
-	}
+	if ( iterImpl->useGenericId )
+		code.appendHalf( generic->id );
 
 	compileForIterBody( pd, code, iterUT );
 
@@ -2824,6 +2882,23 @@ void LangStmt::compile( Compiler *pd, CodeVect &code ) const
 			break;
 		}
 		case RejectType: {
+			/* Only a production's action can reject. A function may be called
+			 * from one, so the run time checks those. */
+			switch ( pd->compileContext ) {
+				case Compiler::CompileTranslation:
+					error(loc) << "reject in a token action" << endp;
+					break;
+				case Compiler::CompilePreEof:
+					error(loc) << "reject in a preeof block" << endp;
+					break;
+				case Compiler::CompileRoot:
+					error(loc) << "reject outside a production action" << endp;
+					break;
+				case Compiler::CompileReduction:
+				case Compiler::CompileFunction:
+					break;
+			}
+
 			code.append( IN_REJECT );
 			break;
 		}

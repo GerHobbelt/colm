@@ -191,6 +191,28 @@ static void pop_check( program_t *prg, list_t *list )
 		runtime_error( prg, "pop from an empty list" );
 }
 
+/* The location a reduction action reads with @N or @name, for the commit
+ * code. A def's tokens are gone once its own reduction has run, unless the
+ * host keeps them with colm_set_reduce_clean( prg, 0 ), and a def that matched
+ * nothing never had any. With no location, the program stops, with msg. */
+location_t *colm_reduce_loc( program_t *prg, location_t *loc, const char *msg )
+{
+	if ( loc == 0 )
+		runtime_error( prg, msg );
+	return loc;
+}
+
+/* The tree a C++ host reads from, through the code colm writes for -e and -x
+ * or through colmex.h, as in a child of an exported global. It gives back the
+ * tree. A nil tree stops the program, with msg, as the same read stops it in
+ * the program. */
+tree_t *colm_host_tree( program_t *prg, tree_t *tree, const char *msg )
+{
+	if ( tree == 0 )
+		runtime_error( prg, msg );
+	return tree;
+}
+
 /* A map holds an element while the element's height is above 0. A new element
  * starts at 0, and map_detach sets it back to 0. The parents of an element in
  * a map lead up to that map's root. */
@@ -237,6 +259,34 @@ static void parser_check( program_t *prg, parser_t *parser )
 static void colm_parser_set_context( program_t *prg, tree_t **sp, parser_t *parser, struct_t *val )
 {
 	parser->pda_run->context = val;
+}
+
+/* The context that a context variable is used through: the context of the
+ * parse whose action runs. Id is the id of the variable's context struct, which
+ * the parse's context must have, or 0 for this, which is the parse's context,
+ * whatever it is. The program stops outside a parse, in a parse with no
+ * context, and in a parse whose context is another struct. */
+static struct_t *parse_context( program_t *prg, execution_t *exec, short id, int writing )
+{
+	if ( exec->parser == 0 ) {
+		runtime_error( prg, writing ?
+				"writing a context variable outside a parse" :
+				"reading a context variable outside a parse" );
+	}
+
+	struct_t *context = exec->parser->pda_run->context;
+	if ( id != 0 && context == 0 ) {
+		runtime_error( prg, writing ?
+				"writing a context variable in a parse with no context" :
+				"reading a context variable in a parse with no context" );
+	}
+	if ( id != 0 && context->id != id ) {
+		runtime_error( prg, writing ?
+				"writing a context variable in a parse with another context" :
+				"reading a context variable in a parse with another context" );
+	}
+
+	return context;
 }
 
 static head_t *tree_to_str_xml( program_t *prg, tree_t **sp, tree_t *tree, int trim, int attrs )
@@ -454,8 +504,18 @@ static void colm_stream_push_tree( struct colm_program *prg, struct input_impl *
 	is->funcs->prepend_tree( prg, is, tree, ignore );
 }
 
-static long input_push( program_t *prg, tree_t **sp, struct input_impl *in, tree_t *tree, int ignore )
+/* A push onto a nil input, or of a nil tree, stops the program. */
+static long input_push( program_t *prg, tree_t **sp, input_t *input, tree_t *tree, int ignore )
 {
+	if ( input == 0 )
+		runtime_error( prg, "pushing onto a nil input" );
+	if ( tree == 0 ) {
+		runtime_error( prg, ignore ?
+				"pushing a nil tree as ignored text" :
+				"pushing a nil tree" );
+	}
+
+	struct input_impl *in = input_to_impl( input );
 	long length = -1;
 	if ( tree->id == LEL_ID_PTR ) {
 		assert(false);
@@ -1092,17 +1152,23 @@ again:
 		}
 
 		case IN_LOAD_CONTEXT_R: {
-			debug( prg, REALM_BYTECODE, "IN_LOAD_CONTEXT_R\n" );
+			short id;
+			read_half( id );
 
-			vm_push_type( struct_t*, exec->parser->pda_run->context );
+			debug( prg, REALM_BYTECODE, "IN_LOAD_CONTEXT_R %hd\n", id );
+
+			vm_push_type( struct_t*, parse_context( prg, exec, id, 0 ) );
 			break;
 		}
 		case IN_LOAD_CONTEXT_WV: {
-			debug( prg, REALM_BYTECODE, "IN_LOAD_CONTEXT_WV\n" );
+			short id;
+			read_half( id );
+
+			debug( prg, REALM_BYTECODE, "IN_LOAD_CONTEXT_WV %hd\n", id );
 
 			assert( exec->WV );
 
-			vm_push_type( struct_t *, exec->parser->pda_run->context );
+			vm_push_type( struct_t *, parse_context( prg, exec, id, 1 ) );
 
 			/* Set up the reverse instruction. */
 			rcode_unit_start( exec );
@@ -1110,13 +1176,16 @@ again:
 			break;
 		}
 		case IN_LOAD_CONTEXT_WC: {
-			debug( prg, REALM_BYTECODE, "IN_LOAD_CONTEXT_WC\n" );
+			short id;
+			read_half( id );
+
+			debug( prg, REALM_BYTECODE, "IN_LOAD_CONTEXT_WC %hd\n", id );
 
 			assert( !exec->WV );
 
 			/* This is identical to the _R version, but using it for writing
 			 * would be confusing. */
-			vm_push_type( struct_t *, exec->parser->pda_run->context );
+			vm_push_type( struct_t *, parse_context( prg, exec, id, 1 ) );
 			break;
 		}
 		case IN_LOAD_CONTEXT_BKT: {
@@ -1959,6 +2028,8 @@ again:
 
 			str_t *s2 = vm_pop_string();
 			str_t *s1 = vm_pop_string();
+			if ( s1 == 0 || s2 == 0 )
+				runtime_error( prg, "joining a nil str" );
 			head_t *res = concat_str( s1->value, s2->value );
 			tree_t *str = construct_string( prg, res );
 			colm_tree_upref( prg, str );
@@ -1972,6 +2043,8 @@ again:
 			debug( prg, REALM_BYTECODE, "IN_STR_LENGTH\n" );
 
 			str_t *str = vm_pop_string();
+			if ( str == 0 )
+				runtime_error( prg, "reading the length of a nil str" );
 			long len = string_length( str->value );
 			value_t res = len;
 			vm_push_value( res );
@@ -2035,6 +2108,12 @@ again:
 		}
 		case IN_REJECT: {
 			debug( prg, REALM_BYTECODE, "IN_REJECT\n" );
+
+			/* Only a production's action can reject. A function can be
+			 * called from one, so the compiler can't always tell. */
+			if ( exec->parser == 0 || !exec->parser->pda_run->in_reduction_action )
+				runtime_error( prg, "reject outside a production action" );
+
 			exec->parser->pda_run->reject = true;
 			break;
 		}
@@ -3155,7 +3234,7 @@ again:
 
 			input_t *input = vm_pop_input();
 			tree_t *tree = vm_pop_tree();
-			long len = input_push( prg, sp, input_to_impl( input ), tree, false );
+			long len = input_push( prg, sp, input, tree, false );
 			vm_push_tree( 0 );
 
 			/* Single unit. */
@@ -3171,7 +3250,7 @@ again:
 
 			input_t *input = vm_pop_input();
 			tree_t *tree = vm_pop_tree();
-			input_push( prg, sp, input_to_impl( input ), tree, false );
+			input_push( prg, sp, input, tree, false );
 			vm_push_tree( 0 );
 
 			colm_tree_downref( prg, sp, tree );
@@ -3182,7 +3261,7 @@ again:
 
 			input_t *input = vm_pop_input();
 			tree_t *tree = vm_pop_tree();
-			long len = input_push( prg, sp, input_to_impl( input ), tree, true );
+			long len = input_push( prg, sp, input, tree, true );
 			vm_push_tree( 0 );
 
 			/* Single unit end. */
@@ -3198,7 +3277,7 @@ again:
 
 			input_t *input = vm_pop_input();
 			tree_t *tree = vm_pop_tree();
-			input_push( prg, sp, input_to_impl( input ), tree, true );
+			input_push( prg, sp, input, tree, true );
 			vm_push_tree( 0 );
 
 			colm_tree_downref( prg, sp, tree );
@@ -3329,6 +3408,8 @@ again:
 			tree_t *arg[nargs];
 			for ( i = nargs-1; i >= 0; i-- )
 				arg[i] = vm_pop_tree();
+			if ( arg[1] == 0 )
+				runtime_error( prg, "make_token with a nil str" );
 
 			tree_t *result = colm_construct_token( prg, arg, nargs );
 			for ( i = 1; i < nargs; i++ )
@@ -3361,6 +3442,9 @@ again:
 			debug( prg, REALM_BYTECODE, "IN_TREE_CAST %hd\n", lang_el_id );
 
 			tree_t *tree = vm_pop_tree();
+			if ( tree == 0 )
+				runtime_error( prg, "cast of a nil tree" );
+
 			tree_t *res = cast_tree( prg, lang_el_id, tree );
 			colm_tree_upref( prg, res );
 			colm_tree_downref( prg, sp, tree );
@@ -3532,6 +3616,8 @@ again:
 			tree_t *val = vm_pop_tree();
 			if ( tree == 0 )
 				runtime_error( prg, "setting the data of a nil token" );
+			if ( val == 0 )
+				runtime_error( prg, "setting the data of a token to a nil str" );
 			head_t *head = string_copy( prg, ((str_t*)val)->value );
 			string_free( prg, tree->tokdata );
 			tree->tokdata = head;
@@ -3547,6 +3633,8 @@ again:
 			tree_t *val = vm_pop_tree();
 			if ( tree == 0 )
 				runtime_error( prg, "setting the data of a nil token" );
+			if ( val == 0 )
+				runtime_error( prg, "setting the data of a token to a nil str" );
 
 			head_t *oldval = tree->tokdata;
 			head_t *head = string_copy( prg, ((str_t*)val)->value );
@@ -4235,6 +4323,8 @@ again:
 			debug( prg, REALM_BYTECODE, "IN_TO_UPPER\n" );
 
 			tree_t *in = vm_pop_tree();
+			if ( in == 0 )
+				runtime_error( prg, "toupper of a nil str" );
 			head_t *head = string_to_upper( in->tokdata );
 			tree_t *upper = construct_string( prg, head );
 			colm_tree_upref( prg, upper );
@@ -4246,6 +4336,8 @@ again:
 			debug( prg, REALM_BYTECODE, "IN_TO_LOWER\n" );
 
 			tree_t *in = vm_pop_tree();
+			if ( in == 0 )
+				runtime_error( prg, "tolower of a nil str" );
 			head_t *head = string_to_lower( in->tokdata );
 			tree_t *lower = construct_string( prg, head );
 			colm_tree_upref( prg, lower );
@@ -4258,6 +4350,10 @@ again:
 
 			tree_t *mode = vm_pop_tree();
 			tree_t *name = vm_pop_tree();
+			if ( name == 0 )
+				runtime_error( prg, "open with a nil file name" );
+			if ( mode == 0 )
+				runtime_error( prg, "open with a nil mode" );
 			stream_t *res = colm_stream_open_file( prg, name, mode );
 			vm_push_stream( res );
 			colm_tree_downref( prg, sp, name );
@@ -4324,6 +4420,8 @@ again:
 
 			vm_pop_tree();
 			str_t *cmd = vm_pop_string();
+			if ( cmd == 0 )
+				runtime_error( prg, "system with a nil command" );
 
 			char *cmd0 = malloc( cmd->value->length + 1 );
 			memcpy( cmd0, cmd->value->data, cmd->value->length );
@@ -4358,6 +4456,8 @@ again:
 				debug( prg, REALM_BYTECODE, "FN_STR_ATOI\n" );
 
 				str_t *str = vm_pop_string();
+				if ( str == 0 )
+					runtime_error( prg, "atoi of a nil str" );
 				word_t res = str_atoi( str->value );
 				value_t integer = res;
 				vm_push_value( integer );
@@ -4368,6 +4468,8 @@ again:
 				debug( prg, REALM_BYTECODE, "FN_STR_ATOO\n" );
 
 				str_t *str = vm_pop_string();
+				if ( str == 0 )
+					runtime_error( prg, "atoo of a nil str" );
 				word_t res = str_atoo( str->value );
 				value_t integer = res;
 				vm_push_value( integer );
@@ -4378,6 +4480,8 @@ again:
 				debug( prg, REALM_BYTECODE, "FN_STR_UORD8\n" );
 
 				str_t *str = vm_pop_string();
+				if ( str == 0 )
+					runtime_error( prg, "uord8 of a nil str" );
 				word_t res = str_uord8( str->value );
 				value_t integer = res;
 				vm_push_value( integer );
@@ -4388,6 +4492,8 @@ again:
 				debug( prg, REALM_BYTECODE, "FN_STR_UORD16\n" );
 
 				str_t *str = vm_pop_string();
+				if ( str == 0 )
+					runtime_error( prg, "uord16 of a nil str" );
 				word_t res = str_uord16( str->value );
 				value_t integer = res;
 				vm_push_value( integer );
@@ -4399,6 +4505,8 @@ again:
 
 				str_t *str = vm_pop_string();
 				value_t len = vm_pop_value();
+				if ( str == 0 )
+					runtime_error( prg, "prefix of a nil str" );
 
 				str_t *res = string_prefix( prg, str, (long) len );
 				colm_tree_upref( prg, (tree_t*) res );
@@ -4411,6 +4519,8 @@ again:
 
 				str_t *str = vm_pop_string();
 				value_t pos = vm_pop_value();
+				if ( str == 0 )
+					runtime_error( prg, "suffix of a nil str" );
 
 				str_t *res = string_suffix( prg, str, (long) pos );
 				colm_tree_upref( prg, (tree_t*) res );
@@ -4423,6 +4533,8 @@ again:
 
 				value_t len = vm_pop_value();
 				str_t *str = vm_pop_string();
+				if ( str == 0 )
+					runtime_error( prg, "prefix of a nil str" );
 
 				str_t *res = string_prefix( prg, str, (long) len );
 				colm_tree_upref( prg, (tree_t*) res );
@@ -4435,6 +4547,8 @@ again:
 
 				value_t pos = vm_pop_value();
 				str_t *str = vm_pop_string();
+				if ( str == 0 )
+					runtime_error( prg, "suffix of a nil str" );
 
 				str_t *res = string_suffix( prg, str, (long) pos );
 				colm_tree_upref( prg, (tree_t*) res );
@@ -4448,6 +4562,8 @@ again:
 				vm_pop_tree();
 				value_t integer = vm_pop_value();
 				str_t *format = vm_pop_string();
+				if ( format == 0 )
+					runtime_error( prg, "sprintf with a nil format" );
 				head_t *res = string_sprintf( prg, format, (long)integer );
 				str_t *str = (str_t*)construct_string( prg, res );
 				colm_tree_upref( prg, (tree_t*)str );

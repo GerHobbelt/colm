@@ -186,8 +186,9 @@ can't unwind the stack there. What the program printed comes out, and the
 process exits with the status, as `exit_hard( N )` does: a host's process ends
 too.
 
-To fail the parse instead, and let the parser try another way, an action uses
-`reject`, which xref:3_02_parse.adoc#reject[the parsing chapter] covers.
+To fail the parse instead, and let the parser try another way, a production's
+action uses `reject`, which xref:3_02_parse.adoc#reject[the parsing chapter]
+covers.
 
 [[run-time-errors]]
 == Errors at run time
@@ -220,6 +221,9 @@ Some mistakes stop the program where they happen:
   xref:3_06_send.adoc#send[the send chapter] describes;
 * reading a parser's `tree` before its input has ended, as
   xref:3_06_send.adoc#send[the send chapter] describes;
+* using a context variable outside a parse, or in a parse with no context or
+  with an object of another struct as its context, as
+  xref:3_04_undo.adoc#context[the context chapter] describes;
 * a nil tree, or `nil`, among the items a `send`, `send_tree` or `parse`
   sends to a parser, as xref:3_06_send.adoc#send[the send chapter] describes;
 * giving a parse, or a parser made with `new`, a context that is nil, as
@@ -234,7 +238,24 @@ Some mistakes stop the program where they happen:
   xref:3_05_reduction.adoc#attributes[the attributes section] describe;
 * a pull of more characters than an input or a stream has, or of a negative
   number of them, as xref:3_01_lex.adoc#token-actions[the lexing chapter] and
-  xref:3_06_send.adoc#send[the send chapter] describe.
+  xref:3_06_send.adoc#send[the send chapter] describe;
+* using a nil `str`: reading its `length`, joining it into a str, or giving
+  it to a function that reads it, as xref:2_01_basic.adoc#str[the str
+  section] describes;
+* `reject` outside a production's action, in a function or an iterator
+  called from the top-level code, a token action, a `preeof` block or a C or
+  {cpp} host, as xref:3_02_parse.adoc#reject[the parsing chapter] describes;
+* a `cast` of a nil tree or str, as xref:1_02_expressions.adoc#cast[the
+  expressions chapter] describes;
+* reading `@N` or `@name` in a reduction action when the element has no
+  location, as xref:3_05_reduction.adoc#reductions[the reductions chapter]
+  describes;
+* pushing nil onto an input with `push` or `push_ignore`, as
+  xref:3_01_lex.adoc#token-actions[the section on token actions] describes,
+  or pushing onto an input variable that is nil;
+* a {cpp} host reading from a nil tree through the export header, other than
+  its text, or walking one with `RepeatIter`, as
+  xref:8_01_embedding.adoc#exports[the exports section] describes.
 
 What the program printed before comes out first. Then the program prints
 `fatal:` and what went wrong to `stderr`, and exits with status 1. A pop from
