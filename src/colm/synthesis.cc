@@ -680,10 +680,8 @@ void LangVarRef::loadLocalObj( Compiler *pd, CodeVect &code,
 void LangVarRef::loadObj( Compiler *pd, CodeVect &code, 
 		int lastPtrInQual, bool forWriting ) const
 {
-	if ( nspaceQual != 0 && nspaceQual->qualNames.length() > 0 ) {
-		Namespace *nspace = pd->rootNamespace->findNamespace( nspaceQual->qualNames[0] );
-		loadScopedObj( pd, code, nspace->rootScope, lastPtrInQual, forWriting );
-	}
+	if ( isNspaceQual() )
+		loadScopedObj( pd, code, qualNspace( pd )->rootScope, lastPtrInQual, forWriting );
 	else if ( isInbuiltObject() )
 		loadInbuiltObject( pd, code, lastPtrInQual, forWriting );
 	else if ( isLocalRef() )
@@ -1410,6 +1408,11 @@ UniqueType *LangTerm::evaluateConstruct( Compiler *pd, CodeVect &code ) const
 		for ( FieldInitVect::Iter pi = *fieldInitArgs; pi.lte(); pi++ ) {
 			FieldInit *fieldInit = *pi;
 			fieldInit->exprUT = fieldInit->expr->evaluate( pd, code );
+
+			/* A value goes into an attribute wrapped, as an assignment
+			 * stores it. */
+			if ( fieldInit->exprUT->val() )
+				code.append( IN_VAL_TO_POINTER );
 		}
 	}
 
@@ -2414,6 +2417,11 @@ UniqueType *LangTerm::evaluateMakeToken( Compiler *pd, CodeVect &code ) const
 
 		if ( pe.pos() == 1 && exprUT != pd->uniqueTypeStr )
 			error(loc) << "second arg, length, must be a string" << endp;
+
+		/* The rest are attributes. A value goes into one wrapped, as an
+		 * assignment stores it. */
+		if ( pe.pos() >= 2 && exprUT->val() )
+			code.append( IN_VAL_TO_POINTER );
 	}
 
 	/* The token is now created, send it. */
@@ -2565,6 +2573,13 @@ void LangStmt::compileForIter( Compiler *pd, CodeVect &code ) const
 	}
 
 	objField->iterImpl = iterImpl;
+
+	/* A loop over a tree or a user iterator selects the trees of the loop
+	 * variable's type, by the type's id. A type that isn't a tree has none. */
+	if ( iterImpl->useSearchUT && searchUT->langEl == 0 ) {
+		error(loc) << "loop variable " << objField->name <<
+				" must have a tree type" << endp;
+	}
 
 	/* Evaluate and push the arguments. */
 	ObjectField **paramRefs = iterCall->langTerm->varRef->evaluateArgs(
@@ -2738,6 +2753,25 @@ void LangStmt::compile( Compiler *pd, CodeVect &code ) const
 			break;
 		}
 		case ReturnType: {
+			/* Only a function or the main code can return. */
+			switch ( pd->compileContext ) {
+				case Compiler::CompileReduction:
+					error(loc) << "return in a production action" << endp;
+					break;
+				case Compiler::CompileTranslation:
+					error(loc) << "return in a token action" << endp;
+					break;
+				case Compiler::CompilePreEof:
+					error(loc) << "return in a preeof block" << endp;
+					break;
+				case Compiler::CompileFunction:
+					if ( pd->curFunction->isUserIter )
+						error(loc) << "return in an iterator" << endp;
+					break;
+				case Compiler::CompileRoot:
+					break;
+			}
+
 			/* Evaluate the exrepssion. */
 			UniqueType *exprUT = expr->evaluate( pd, code );
 
@@ -2775,6 +2809,15 @@ void LangStmt::compile( Compiler *pd, CodeVect &code ) const
 			/* take a reference and yield it. Immediately reset the referece. */
 			varRef->preEvaluateRef( pd, code );
 			ObjectField *objField = varRef->evaluateRef( pd, code, 0 );
+
+			/* A loop takes what an iterator yields as a tree. A loop
+			 * variable holds a value of its loop's search type. */
+			TypeRef *yieldTR = objField->typeRef;
+			UniqueType *yieldUT = yieldTR->searchUniqueType != 0 ?
+					yieldTR->searchUniqueType : yieldTR->uniqueType;
+			if ( yieldUT->langEl == 0 )
+				error(varRef->loc) << "can only yield a tree" << endp;
+
 			code.append( IN_YIELD );
 
 			if ( varRef->qual->length() > 0 ) {
@@ -2924,6 +2967,7 @@ void Compiler::compileReductionCode( Production *prod )
 
 	/* Init the compilation context. */
 	compileContext = CompileReduction;
+	curFunction = 0;
 	revertOn = true;
 	block->frameId = nextFrameId++;
 
@@ -2953,6 +2997,7 @@ void Compiler::compileTranslateBlock( LangEl *langEl )
 
 	/* Set up compilation context. */
 	compileContext = CompileTranslation;
+	curFunction = 0;
 	revertOn = true;
 	block->frameId = nextFrameId++;
 
@@ -2978,7 +3023,8 @@ void Compiler::compilePreEof( TokenRegion *region )
 	CodeBlock *block = region->preEofBlock;
 
 	/* Set up compilation context. */
-	compileContext = CompileTranslation;
+	compileContext = CompilePreEof;
+	curFunction = 0;
 	revertOn = true;
 	block->frameId = nextFrameId++;
 
@@ -3024,6 +3070,7 @@ void Compiler::compileRootBlock( )
 	/* Set up the compile context. No locals are needed for the root code
 	 * block, but we need an empty local frame for the compile. */
 	compileContext = CompileRoot;
+	curFunction = 0;
 	revertOn = false;
 
 	/* The block needs a frame id. */

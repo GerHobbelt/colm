@@ -213,7 +213,6 @@ struct TokenRegion;
 struct Namespace;
 struct StructDef;
 struct TokenDef;
-struct TokenDefListReg;
 struct TokenDefListNs;
 struct TokenInstance;
 struct TokenInstanceListReg;
@@ -339,11 +338,6 @@ struct ReCapture
 
 typedef Vector<ReCapture> ReCaptureVect;
 
-struct TokenDefPtr1
-{
-	TokenDef *prev, *next;
-};
-
 struct TokenDefPtr2
 {
 	TokenDef *prev, *next;
@@ -351,7 +345,6 @@ struct TokenDefPtr2
 
 struct TokenDef
 :
-	public TokenDefPtr1, 
 	public TokenDefPtr2
 {
 	TokenDef()
@@ -519,7 +512,6 @@ struct NtDefList : DList<NtDef> {};
 struct TokenInstanceListReg : DListMel<TokenInstance, TokenInstancePtr> {};
 
 /* Declare a new type so that ptreetypes.h need not include dlist.h. */
-struct TokenDefListReg : DListMel<TokenDef, TokenDefPtr1> {};
 struct TokenDefListNs : DListMel<TokenDef, TokenDefPtr2> {};
 
 struct StructStack
@@ -660,9 +652,8 @@ struct RegionImpl
 struct TokenRegion
 {
 	/* Construct with a list of joins */
-	TokenRegion( const InputLoc &loc, int id, RegionImpl *impl )
+	TokenRegion( int id, RegionImpl *impl )
 	: 
-		loc(loc),
 		id(id),
 		preEofBlock(0), 
 		zeroLel(0),
@@ -670,7 +661,6 @@ struct TokenRegion
 		impl(impl)
 	{ }
 
-	InputLoc loc;
 	int id;
 
 	CodeBlock *preEofBlock;
@@ -681,25 +671,16 @@ struct TokenRegion
 	RegionImpl *impl;
 
 	TokenRegion *next, *prev;
-
-	/* tree_t traversal. */
-	void findName( Compiler *pd );
 };
 
 struct RegionSet
 {
 	RegionSet( int id, const InputLoc &loc,
-			RegionImpl *implTokenIgnore, RegionImpl *implTokenOnly,
-			RegionImpl *implIgnoreOnly, TokenRegion *tokenIgnore,
-			TokenRegion *tokenOnly, TokenRegion *ignoreOnly,
-			TokenRegion *collectIgnore )
+			TokenRegion *tokenIgnore, TokenRegion *tokenOnly,
+			TokenRegion *ignoreOnly, TokenRegion *collectIgnore )
 	:
 		id(id),
 		loc(loc),
-		implTokenIgnore(implTokenIgnore),
-		implTokenOnly(implTokenOnly),
-		implIgnoreOnly(implIgnoreOnly),
-
 		tokenIgnore(tokenIgnore),
 		tokenOnly(tokenOnly),
 		ignoreOnly(ignoreOnly),
@@ -709,17 +690,10 @@ struct RegionSet
 	int id;
 	InputLoc loc;
 
-	/* Provides the scanner state machines. We reuse ignore-only. */
-	RegionImpl *implTokenIgnore;
-	RegionImpl *implTokenOnly;
-	RegionImpl *implIgnoreOnly;
-
 	TokenRegion *tokenIgnore;
 	TokenRegion *tokenOnly;
 	TokenRegion *ignoreOnly;
 	TokenRegion *collectIgnore;
-
-	TokenDefListReg tokenDefList;
 
 	RegionSet *next, *prev;
 };
@@ -858,6 +832,8 @@ struct NameScope
 
 	ObjectField *findField( const String &name ) const;
 	ObjectMethod *findMethod( const String &name ) const;
+	ObjectField *findFieldHere( const String &name ) const;
+	ObjectMethod *findMethodHere( const String &name ) const;
 
 	ObjectField *checkRedecl( const String &name );
 	void insertField( const String &name, ObjectField *value );
@@ -2744,6 +2720,10 @@ struct LangVarRef
 	VarRefLookup lookupObj( Compiler *pd ) const;
 	VarRefLookup lookupMethodObj( Compiler *pd ) const;
 
+	bool isNspaceQual() const
+		{ return nspaceQual != 0 && nspaceQual->thisOnly(); }
+	Namespace *qualNspace( Compiler *pd ) const;
+
 	bool isInbuiltObject() const;
 	bool isLocalRef() const;
 	bool isProdRef( Compiler *pd ) const;
@@ -3462,12 +3442,13 @@ struct Function
 		inHost(false)
 	{}
 
-	static Function *cons( Namespace *nspace, TypeRef *typeRef, const String &name, 
-			ParameterList *paramList, CodeBlock *codeBlock, 
+	static Function *cons( const InputLoc &loc, Namespace *nspace, TypeRef *typeRef,
+			const String &name, ParameterList *paramList, CodeBlock *codeBlock,
 			int funcId, bool isUserIter, bool exprt )
 	{
 		Function *f = new Function;
 
+		f->loc = loc;
 		f->nspace = nspace;
 		f->typeRef = typeRef;
 		f->name = name;
@@ -3480,6 +3461,9 @@ struct Function
 		return f;
 	}
 
+	/* Where the function's name is: a redeclaration is reported there. An
+	 * iterator has no typeRef to give one. */
+	InputLoc loc;
 	Namespace *nspace;
 	TransBlock *transBlock;
 	TypeRef *typeRef;
