@@ -42,6 +42,8 @@
 #include <colm/debug.h>
 #include <colm/colm.h>
 
+#include "rterror.h"
+
 #define TRUE_VAL  1
 #define FALSE_VAL 0
 
@@ -162,24 +164,68 @@ static void flush_streams( program_t *prg )
 	}
 }
 
+/* Set once the program is stopping on an error, as runtime_error writes out
+ * stdout and stderr. A write that fails then is ignored: the program is
+ * stopping anyway, and the message to print is the first one. A C library
+ * that keeps the unwritten data after a failed write would otherwise fail the
+ * same flush again, and stop again, without end. It is set only on the way to
+ * exit, so one flag serves every program in the process. */
+static int stopping = 0;
+
 /* Stops the program on an error at run time, such as a pop from an empty
  * list. What the program wrote so far comes out first, then "fatal: " and the
  * message on standard error, and the process exits with status 1. That ends a
  * host program too, unlike an exit in the code colm_run_program runs, which
  * unwinds the VM and returns to the host where it can (see exit_now).
  * Whether an error should unwind the VM instead is still open. Every check
- * that stops the program goes through here, so that is one change. */
+ * that stops the program goes through here, so that is one change. A read or
+ * write on a stream that fails comes here from stream.c, through
+ * colm_stream_error. */
 static void runtime_error( program_t *prg, const char *msg )
 {
+	stopping = 1;
 	flush_streams( prg );
 	fatal( "%s\n", msg );
 }
 
-/* An exit the VM can't unwind ends the process at once, as exit_hard does,
- * after what the program wrote so far comes out. */
+/* A read or write on a stream that the system refuses stops the program, with
+ * "could not read NAME: REASON" or "could not write NAME: REASON". stream.c
+ * calls it right after the call that failed, with that call's errno: the C
+ * library forgets the reason after that. While the program is stopping
+ * already, it does nothing. The message is never freed: the process ends. */
+void colm_stream_error( program_t *prg, const char *what, const char *name, int err )
+{
+	if ( stopping )
+		return;
+
+	const char *reason = strerror( err );
+	char *msg = malloc( strlen( what ) + strlen( name ) + strlen( reason ) + 16 );
+	sprintf( msg, "could not %s %s: %s", what, name, reason );
+	runtime_error( prg, msg );
+}
+
+/* Closes every stream the program has open, which writes out what was sent to
+ * it. A stream with no file, or one closed already, is passed over. A write
+ * that fails stops the program. */
+static void close_streams( program_t *prg )
+{
+	struct colm_struct *s;
+	for ( s = prg->heap.head; s != 0; s = s->next ) {
+		if ( s->id == prg->rtd->struct_stream_id ) {
+			struct stream_impl *si = ((stream_t*)s)->impl;
+			si->funcs->close_stream( prg, si );
+		}
+	}
+}
+
+/* An exit the VM can't unwind ends the process at once, as exit_hard does.
+ * What the program wrote to stdout and stderr comes out first, then every
+ * stream it left open is closed, as colm_delete_program would close it. A
+ * write that fails stops the program with status 1 instead. */
 static void exit_now( program_t *prg )
 {
 	flush_streams( prg );
+	close_streams( prg );
 	exit( prg->exit_status );
 }
 
@@ -190,6 +236,32 @@ static void pop_check( program_t *prg, list_t *list )
 		runtime_error( prg, "pop from a nil list" );
 	if ( list->list_len == 0 )
 		runtime_error( prg, "pop from an empty list" );
+}
+
+/* Takes a struct off the program's heap list, the inverse of
+ * colm_struct_add(). Only colm_clear_heap(), at exit, frees what is on it. */
+static void heap_unlink( program_t *prg, struct colm_struct *s )
+{
+	if ( s->prev == 0 )
+		prg->heap.head = s->next;
+	else
+		s->prev->next = s->next;
+
+	if ( s->next == 0 )
+		prg->heap.tail = s->prev;
+	else
+		s->next->prev = s->prev;
+
+	s->prev = s->next = 0;
+}
+
+/* Frees the struct of a list's or a map's element that nothing holds any
+ * more. colm_struct_delete() downrefs its trees: its value, and a map
+ * element's key. */
+static void el_free( program_t *prg, tree_t **sp, struct colm_struct *s )
+{
+	heap_unlink( prg, s );
+	colm_struct_delete( prg, sp, s );
 }
 
 /* The location a reduction action reads with @N or @name, for the commit
@@ -214,47 +286,16 @@ tree_t *colm_host_tree( program_t *prg, tree_t *tree, const char *msg )
 	return tree;
 }
 
-/* A map holds an element while the element's height is above 0. A new element
- * starts at 0, and map_detach sets it back to 0. The parents of an element in
- * a map lead up to that map's root. */
-static int map_holds_el( map_t *map, map_el_t *map_el )
-{
-	if ( map_el->height == 0 )
-		return 0;
-	while ( map_el->parent != 0 )
-		map_el = map_el->parent;
-	return map_el == map->root;
-}
-
-/* An insert_el of a nil element, or of one that is in a map already, this one
- * or another, stops the program. */
-static map_el_t *insert_el_check( program_t *prg, struct_t *s, short gen_id )
-{
-	if ( s == 0 )
-		runtime_error( prg, "insert_el of a nil element" );
-	map_el_t *map_el = colm_struct_to_map_el( prg, s, gen_id );
-	if ( map_el->height != 0 )
-		runtime_error( prg, "insert_el of an element already in a map" );
-	return map_el;
-}
-
-/* A detach_el of a nil element, or of one that is not in the map, stops the
- * program. */
-static map_el_t *detach_el_check( program_t *prg, map_t *map, struct_t *s, short gen_id )
-{
-	if ( s == 0 )
-		runtime_error( prg, "detach_el of a nil element" );
-	map_el_t *map_el = colm_struct_to_map_el( prg, s, gen_id );
-	if ( !map_holds_el( map, map_el ) )
-		runtime_error( prg, "detach_el of an element not in the map" );
-	return map_el;
-}
-
-/* A send to a nil parser stops the program. */
+/* A send to a nil parser stops the program. So does a send to a parser whose
+ * parse is stopped for an action of it to run, from that action, a function
+ * it calls or a parse it sends to: it would start a second parse of the
+ * parser, over the one waiting. */
 static void parser_check( program_t *prg, parser_t *parser )
 {
 	if ( parser == 0 )
 		runtime_error( prg, "send to a nil parser" );
+	if ( parser->pda_run->suspended )
+		runtime_error( prg, "send to a parser while one of its actions runs" );
 }
 
 static void colm_parser_set_context( program_t *prg, tree_t **sp, parser_t *parser, struct_t *val )
@@ -581,6 +622,40 @@ static tree_t *get_local_split( program_t *prg, execution_t *exec, long field )
 	tree_t *val = vm_get_local( exec, field );
 	tree_t *split = split_tree( prg, val );
 	vm_set_local( exec, field, split );
+	return split;
+}
+
+/* Reads the child table that follows a RHS_VAL instruction: a count, then a
+ * production number and a child position for each production that has the
+ * child. Gives the child's position in the production of obj, or -1 if that
+ * production doesn't have the child, and moves past the table. */
+static long rhs_val_pos( tree_t *obj, code_t **pinstr )
+{
+	code_t *instr = *pinstr;
+	long pos = -1;
+	int i;
+	uchar len;
+
+	read_byte( len );
+	for ( i = 0; i < len; i++ ) {
+		uchar prod_num, child_num;
+		read_byte( prod_num );
+		read_byte( child_num );
+		if ( pos < 0 && obj->prod_num == prod_num )
+			pos = child_num;
+	}
+
+	*pinstr = instr;
+	return pos;
+}
+
+/* Gives obj's child at pos, ready to write: copied first if it is shared, as
+ * get_field_split does for an attribute. */
+static tree_t *get_rhs_el_split( program_t *prg, tree_t *obj, long pos )
+{
+	kid_t *kid = get_rhs_el_kid( prg, obj, pos );
+	tree_t *split = split_tree( prg, kid->tree );
+	kid->tree = split;
 	return split;
 }
 
@@ -1728,14 +1803,13 @@ again:
 			short field;
 			read_half( field );
 
-			debug( prg, REALM_BYTECODE, "IN_GET_STRUCT_BKT\n" );
+			debug( prg, REALM_BYTECODE, "IN_GET_STRUCT_BKT %hd\n", field );
 
+			/* The object is a struct, as in IN_GET_STRUCT_WV. */
 			tree_t *obj = vm_pop_tree();
-			colm_tree_downref( prg, sp, obj );
-
-			tree_t *split = get_field_split( prg, obj, field );
-			colm_tree_upref( prg, split );
-			vm_push_tree( split );
+			tree_t *val = colm_struct_get_field( obj, tree_t*, field );
+			colm_tree_upref( prg, val );
+			vm_push_tree( val );
 			break;
 		}
 		case IN_SET_STRUCT_WC: {
@@ -1854,61 +1928,77 @@ again:
 			colm_struct_set_field( obj, tree_t*, field, val );
 			break;
 		}
-		case IN_MAP_EL_KEY_CHECK: {
-			short field;
-			read_half( field );
-
-			debug( prg, REALM_BYTECODE, "IN_MAP_EL_KEY_CHECK %hd\n", field );
-
-			/* The element is on top, and stays there for the instruction
-			 * that writes the key. That instruction stops on a nil one. */
-			struct_t *strct = (struct_t*)vm_top();
-			if ( strct != 0 ) {
-				map_el_t *map_el = colm_struct_get_addr( strct, map_el_t*, field );
-				if ( map_el->height != 0 )
-					runtime_error( prg, "setting the key of an element in a map" );
-			}
-			break;
-		}
 		case IN_GET_RHS_VAL_R: {
 			debug( prg, REALM_BYTECODE, "IN_GET_RHS_VAL_R\n" );
-			int i, done = 0;
-			uchar len;
 
 			tree_t *obj = vm_pop_tree(), *val = 0;
 			if ( obj == 0 )
 				runtime_error( prg, "reading a child of a nil tree" );
 			colm_tree_downref( prg, sp, obj );
 
-			read_byte( len );
-			for ( i = 0; i < len; i++ ) {
-				uchar prod_num, child_num;
-				read_byte( prod_num );
-				read_byte( child_num );
-				if ( !done && obj->prod_num == prod_num ) {
-					val = get_rhs_el( prg, obj, child_num );
-					done = 1;
-				}
-			}
+			long pos = rhs_val_pos( obj, &instr );
+			if ( pos >= 0 )
+				val = get_rhs_el( prg, obj, pos );
 
 			colm_tree_upref( prg, val );
 			vm_push_tree( val );
 			break;
 		}
-		case IN_GET_RHS_VAL_WC:
-			fatal( "UNIMPLEMENTED INSRUCTION: IN_GET_RHS_VAL_WC\n" );
-			break;
-		case IN_GET_RHS_VAL_WV:
-			fatal( "UNIMPLEMENTED INSRUCTION: IN_GET_RHS_VAL_WV\n" );
-			break;
-		case IN_GET_RHS_VAL_BKT:
-			fatal( "UNIMPLEMENTED INSRUCTION: IN_GET_RHS_VAL_BKT\n" );
-			break;
+		case IN_GET_RHS_VAL_WC: {
+			debug( prg, REALM_BYTECODE, "IN_GET_RHS_VAL_WC\n" );
 
-		case IN_SET_RHS_VAL_WC:
+			tree_t *obj = vm_pop_tree(), *split = 0;
+			if ( obj == 0 )
+				runtime_error( prg, "reading a child of a nil tree" );
+			colm_tree_downref( prg, sp, obj );
+
+			/* A child the production doesn't have is nil, and the write that
+			 * follows stops on it. */
+			long pos = rhs_val_pos( obj, &instr );
+			if ( pos >= 0 )
+				split = get_rhs_el_split( prg, obj, pos );
+
+			colm_tree_upref( prg, split );
+			vm_push_tree( split );
+			break;
+		}
+		case IN_GET_RHS_VAL_WV: {
+			debug( prg, REALM_BYTECODE, "IN_GET_RHS_VAL_WV\n" );
+
+			tree_t *obj = vm_pop_tree(), *split = 0;
+			if ( obj == 0 )
+				runtime_error( prg, "reading a child of a nil tree" );
+			colm_tree_downref( prg, sp, obj );
+
+			long pos = rhs_val_pos( obj, &instr );
+			if ( pos >= 0 ) {
+				split = get_rhs_el_split( prg, obj, pos );
+
+				/* Set up the reverse instruction. */
+				rcode_code( exec, IN_GET_RHS_VAL_BKT );
+				rcode_half( exec, pos );
+			}
+
+			colm_tree_upref( prg, split );
+			vm_push_tree( split );
+			break;
+		}
+		case IN_GET_RHS_VAL_BKT: {
+			short pos;
+			read_half( pos );
+
+			debug( prg, REALM_BYTECODE, "IN_GET_RHS_VAL_BKT %hd\n", pos );
+
+			tree_t *obj = vm_pop_tree();
+			colm_tree_downref( prg, sp, obj );
+
+			tree_t *split = get_rhs_el_split( prg, obj, pos );
+			colm_tree_upref( prg, split );
+			vm_push_tree( split );
+			break;
+		}
+		case IN_SET_RHS_VAL_WC: {
 			debug( prg, REALM_BYTECODE, "IN_SET_RHS_VAL_WC\n" );
-			int i, done = 0;
-			uchar len;
 
 			tree_t *obj = vm_pop_tree();
 			tree_t *val = vm_pop_tree();
@@ -1919,28 +2009,58 @@ again:
 				runtime_error( prg, "setting a child to nil" );
 			colm_tree_downref( prg, sp, obj );
 
-			read_byte( len );
-			for ( i = 0; i < len; i++ ) {
-				uchar prod_num, child_num;
-				read_byte( prod_num );
-				read_byte( child_num );
-				if ( !done && obj->prod_num == prod_num ) {
-					tree_t *prev = get_rhs_el( prg, obj, child_num );
-					colm_tree_downref( prg, sp, prev );
-					set_rhs_el( prg, obj, child_num, val );
-					done = 1;
-				}
-			}
+			long pos = rhs_val_pos( obj, &instr );
+			if ( pos < 0 )
+				runtime_error( prg, "setting a child the tree's production doesn't have" );
 
-			//colm_tree_upref( prg, val );
-			//vm_push_tree( val );
+			tree_t *prev = get_rhs_el( prg, obj, pos );
+			colm_tree_downref( prg, sp, prev );
+			set_rhs_el( prg, obj, pos, val );
 			break;
-		case IN_SET_RHS_VAL_WV:
-			fatal( "UNIMPLEMENTED INSRUCTION: IN_SET_RHS_VAL_WV\n" );
+		}
+		case IN_SET_RHS_VAL_WV: {
+			debug( prg, REALM_BYTECODE, "IN_SET_RHS_VAL_WV\n" );
+
+			tree_t *obj = vm_pop_tree();
+			tree_t *val = vm_pop_tree();
+			if ( obj == 0 )
+				runtime_error( prg, "setting a child of a nil tree" );
+			if ( val == 0 )
+				runtime_error( prg, "setting a child to nil" );
+			colm_tree_downref( prg, sp, obj );
+
+			long pos = rhs_val_pos( obj, &instr );
+			if ( pos < 0 )
+				runtime_error( prg, "setting a child the tree's production doesn't have" );
+
+			/* Save the old value, then set the child. */
+			tree_t *prev = get_rhs_el( prg, obj, pos );
+			set_rhs_el( prg, obj, pos, val );
+
+			/* Set up the reverse instruction. */
+			rcode_code( exec, IN_SET_RHS_VAL_BKT );
+			rcode_half( exec, pos );
+			rcode_word( exec, (word_t)prev );
+			rcode_unit_term( exec );
 			break;
-		case IN_SET_RHS_VAL_BKT:
-			fatal( "UNIMPLEMENTED INSRUCTION: IN_SET_RHS_VAL_BKT\n" );
+		}
+		case IN_SET_RHS_VAL_BKT: {
+			short pos;
+			tree_t *val;
+			read_half( pos );
+			read_tree( val );
+
+			debug( prg, REALM_BYTECODE, "IN_SET_RHS_VAL_BKT %hd\n", pos );
+
+			tree_t *obj = vm_pop_tree();
+			colm_tree_downref( prg, sp, obj );
+
+			/* Downref the value the write set, and put the old one back. */
+			tree_t *prev = get_rhs_el( prg, obj, pos );
+			colm_tree_downref( prg, sp, prev );
+			set_rhs_el( prg, obj, pos, val );
 			break;
+		}
 		case IN_POP_TREE: {
 			debug( prg, REALM_BYTECODE, "IN_POP_TREE\n" );
 
@@ -2665,16 +2785,21 @@ again:
 			vm_push_tree( res );
 			break;
 		}
-		case IN_GEN_ITER_GET_CUR_R: {
+		case IN_GEN_KITER_GET_CUR_R: {
 			short field;
 			read_half( field );
 
-			debug( prg, REALM_BYTECODE, "IN_GEN_ITER_GET_CUR_R\n" );
-			
+			debug( prg, REALM_BYTECODE, "IN_GEN_KITER_GET_CUR_R\n" );
+
+			/* The current element's key. The loop variable takes a reference
+			 * to a tree key, as it does to a tree value. */
 			generic_iter_t *iter = (generic_iter_t*) vm_get_plocal(exec, field);
-			tree_t *tree = colm_list_iter_deref_cur( prg, iter );
-			//colm_tree_upref( prg, tree );
-			vm_push_tree( tree );
+			struct generic_info *gi = &prg->rtd->generic_info[iter->generic_id];
+			map_el_t *map_el = (map_el_t*)iter->ref.kid;
+			tree_t *key = map_el->key;
+			if ( gi->key_type == TYPE_TREE )
+				colm_tree_upref( prg, key );
+			vm_push_value( (value_t)key );
 			break;
 		}
 		case IN_GEN_VITER_GET_CUR_R: {
@@ -3066,6 +3191,13 @@ again:
 
 			read_parser( parser );
 			read_word( steps );
+
+			/* Backtracking over a send to a parser whose parse is stopped
+			 * for an action of it, as a parse an action sends to can, would
+			 * start a second parse of it too. */
+			if ( parser->pda_run->suspended )
+				runtime_error( prg, "backtracking over a send to a parser "
+						"while one of its actions runs" );
 
 			vm_push_parser( parser );
 
@@ -3652,6 +3784,8 @@ again:
 			tree_t *tree = vm_pop_tree();
 			if ( tree == 0 )
 				runtime_error( prg, "reading the data of a nil token" );
+			if ( tree->tokdata == 0 )
+				runtime_error( prg, "reading the data of a tree that isn't a token" );
 			head_t *data = string_copy( prg, tree->tokdata );
 			tree_t *str = construct_string( prg, data );
 			colm_tree_upref( prg, str );
@@ -3717,6 +3851,8 @@ again:
 			tree_t *tree = vm_pop_tree();
 			if ( tree == 0 )
 				runtime_error( prg, "reading the file of a nil token" );
+			if ( tree->tokdata == 0 )
+				runtime_error( prg, "reading the file of a tree that isn't a token" );
 			tree_t *str = 0;
 			if ( tree->tokdata->location != 0 &&
 					tree->tokdata->location->name != 0 ) {
@@ -3736,6 +3872,8 @@ again:
 			tree_t *tree = vm_pop_tree();
 			if ( tree == 0 )
 				runtime_error( prg, "reading the line of a nil token" );
+			if ( tree->tokdata == 0 )
+				runtime_error( prg, "reading the line of a tree that isn't a token" );
 			value_t integer = 0;
 			if ( tree->tokdata->location )
 				integer = tree->tokdata->location->line;
@@ -3749,6 +3887,8 @@ again:
 			tree_t *tree = vm_pop_tree();
 			if ( tree == 0 )
 				runtime_error( prg, "reading the col of a nil token" );
+			if ( tree->tokdata == 0 )
+				runtime_error( prg, "reading the col of a tree that isn't a token" );
 			value_t integer = 0;
 			if ( tree->tokdata->location )
 				integer = tree->tokdata->location->column;
@@ -3762,6 +3902,8 @@ again:
 			tree_t *tree = vm_pop_tree();
 			if ( tree == 0 )
 				runtime_error( prg, "reading the pos of a nil token" );
+			if ( tree->tokdata == 0 )
+				runtime_error( prg, "reading the pos of a tree that isn't a token" );
 			value_t integer = 0;
 			if ( tree->tokdata->location )
 				integer = tree->tokdata->location->byte;
@@ -3794,88 +3936,6 @@ again:
 			long len = colm_list_length( list );
 			value_t res = len;
 			vm_push_value( res );
-			break;
-		}
-		case IN_GET_LIST_EL_MEM_R: {
-			short gen_id, field;
-			read_half( gen_id );
-			read_half( field );
-
-			debug( prg, REALM_BYTECODE, "IN_GET_LIST_EL_MEM_R\n" );
-
-			struct_t *s = vm_pop_struct();
-			if ( s == 0 ) {
-				runtime_error( prg, field == 0 ?
-						"reading the prev of a nil list element" :
-						"reading the next of a nil list element" );
-			}
-
-			list_el_t *list_el = colm_struct_to_list_el( prg, s, gen_id );
-			struct_t *val = colm_list_el_get( prg, list_el, gen_id, field );
-			vm_push_struct( val );
-			break;
-		}
-		case IN_GET_LIST_MEM_R: {
-			short gen_id, field;
-			read_half( gen_id );
-			read_half( field );
-
-			debug( prg, REALM_BYTECODE, 
-					"IN_GET_LIST_MEM_R %hd %hd\n", gen_id, field );
-
-			list_t *list = vm_pop_list();
-			if ( list == 0 ) {
-				runtime_error( prg, field == 0 ? "reading the head of a nil list" :
-						"reading the tail of a nil list" );
-			}
-			struct_t *val = colm_list_get( prg, list, gen_id, field );
-			vm_push_struct( val );
-			break;
-		}
-		case IN_GET_LIST_MEM_WC: {
-			short field;
-			read_half( field );
-
-			debug( prg, REALM_BYTECODE, "IN_GET_LIST_MEM_WC\n" );
-
-			tree_t *obj = vm_pop_tree();
-			colm_tree_downref( prg, sp, obj );
-
-			tree_t *val = get_list_mem_split( prg, (list_t*)obj, field );
-			colm_tree_upref( prg, val );
-			vm_push_tree( val );
-			break;
-		}
-		case IN_GET_LIST_MEM_WV: {
-			short field;
-			read_half( field );
-
-			debug( prg, REALM_BYTECODE, "IN_GET_LIST_MEM_WV\n" );
-
-			tree_t *obj = vm_pop_tree();
-			colm_tree_downref( prg, sp, obj );
-
-			tree_t *val = get_list_mem_split( prg, (list_t*)obj, field );
-			colm_tree_upref( prg, val );
-			vm_push_tree( val );
-
-			/* Set up the reverse instruction. */
-			rcode_code( exec, IN_GET_LIST_MEM_BKT );
-			rcode_half( exec, field );
-			break;
-		}
-		case IN_GET_LIST_MEM_BKT: {
-			short field;
-			read_half( field );
-
-			debug( prg, REALM_BYTECODE, "IN_GET_LIST_MEM_BKT\n" );
-
-			tree_t *obj = vm_pop_tree();
-			colm_tree_downref( prg, sp, obj );
-
-			tree_t *res = get_list_mem_split( prg, (list_t*)obj, field );
-			colm_tree_upref( prg, res );
-			vm_push_tree( res );
 			break;
 		}
 		case IN_GET_VLIST_MEM_R: {
@@ -3930,7 +3990,7 @@ again:
 			vm_push_tree( val );
 
 			/* Set up the reverse instruction. */
-			rcode_code( exec, IN_GET_LIST_MEM_BKT );
+			rcode_code( exec, IN_GET_VLIST_MEM_BKT );
 			rcode_half( exec, field );
 			break;
 		}
@@ -3996,25 +4056,6 @@ again:
 			break;
 		}
 
-		case IN_GET_MAP_EL_MEM_R: {
-			short gen_id, field;
-			read_half( gen_id );
-			read_half( field );
-
-			debug( prg, REALM_BYTECODE, "IN_GET_MAP_EL_MEM_R\n" );
-
-			struct_t *strct = vm_pop_struct();
-			if ( strct == 0 ) {
-				runtime_error( prg, field == 0 ?
-						"reading the prev of a nil map element" :
-						"reading the next of a nil map element" );
-			}
-
-			map_el_t *map_el = colm_struct_to_map_el( prg, strct, gen_id );
-			struct_t *val = colm_map_el_get( prg, map_el, gen_id, field );
-			vm_push_struct( val );
-			break;
-		}
 		case IN_MAP_LENGTH: {
 			debug( prg, REALM_BYTECODE, "IN_MAP_LENGTH\n" );
 
@@ -4024,69 +4065,6 @@ again:
 			long len = map_length( (map_t*)obj );
 			value_t res = len;
 			vm_push_value( res );
-			break;
-		}
-		case IN_GET_MAP_MEM_R: {
-			short gen_id, field;
-			read_half( gen_id );
-			read_half( field );
-
-			debug( prg, REALM_BYTECODE, 
-					"IN_GET_MAP_MEM_R %hd %hd\n", gen_id, field );
-
-			map_t *map = vm_pop_map();
-			if ( map == 0 ) {
-				runtime_error( prg, field == 0 ? "reading the head of a nil map" :
-						"reading the tail of a nil map" );
-			}
-			struct_t *val = colm_map_get( prg, map, gen_id, field );
-			vm_push_struct( val );
-			break;
-		}
-		case IN_GET_MAP_MEM_WC: {
-			short field;
-			read_half( field );
-
-			debug( prg, REALM_BYTECODE, "IN_GET_MAP_MEM_WC\n" );
-
-			tree_t *obj = vm_pop_tree();
-			colm_tree_downref( prg, sp, obj );
-
-			tree_t *val = get_list_mem_split( prg, (list_t*)obj, field );
-			colm_tree_upref( prg, val );
-			vm_push_tree( val );
-			break;
-		}
-		case IN_GET_MAP_MEM_WV: {
-			short field;
-			read_half( field );
-
-			debug( prg, REALM_BYTECODE, "IN_GET_MAP_MEM_WV\n" );
-
-			tree_t *obj = vm_pop_tree();
-			colm_tree_downref( prg, sp, obj );
-
-			tree_t *val = get_list_mem_split( prg, (list_t*)obj, field );
-			colm_tree_upref( prg, val );
-			vm_push_tree( val );
-
-			/* Set up the reverse instruction. */
-			rcode_code( exec, IN_GET_MAP_MEM_BKT );
-			rcode_half( exec, field );
-			break;
-		}
-		case IN_GET_MAP_MEM_BKT: {
-			short field;
-			read_half( field );
-
-			debug( prg, REALM_BYTECODE, "IN_GET_MAP_MEM_BKT\n" );
-
-			tree_t *obj = vm_pop_tree();
-			colm_tree_downref( prg, sp, obj );
-
-			tree_t *res = get_list_mem_split( prg, (list_t*)obj, field );
-			colm_tree_upref( prg, res );
-			vm_push_tree( res );
 			break;
 		}
 
@@ -4658,365 +4636,7 @@ again:
 				goto out;
 			}
 
-			case FN_LIST_PUSH_HEAD_WC: {
-				short gen_id;
-				read_half( gen_id );
 
-				debug( prg, REALM_BYTECODE, "FN_LIST_PUSH_HEAD_WC\n" );
-
-				list_t *list = vm_pop_list();
-				if ( list == 0 )
-					runtime_error( prg, "push to a nil list" );
-				struct_t *s = vm_pop_struct();
-				if ( s == 0 )
-					runtime_error( prg, "pushing a nil element" );
-
-				list_el_t *list_el = colm_struct_to_list_el( prg, s, gen_id );
-				colm_list_prepend( list, list_el );
-
-				//colm_tree_upref( prg, prg->trueVal );
-				vm_push_tree( prg->true_val );
-				break;
-			}
-			case FN_LIST_PUSH_HEAD_WV: {
-				short gen_id;
-				read_half( gen_id );
-
-				debug( prg, REALM_BYTECODE, "FN_LIST_PUSH_HEAD_WV\n" );
-
-				list_t *list = vm_pop_list();
-				if ( list == 0 )
-					runtime_error( prg, "push to a nil list" );
-				struct_t *s = vm_pop_struct();
-				if ( s == 0 )
-					runtime_error( prg, "pushing a nil element" );
-
-				list_el_t *list_el = colm_struct_to_list_el( prg, s, gen_id );
-				colm_list_prepend( list, list_el );
-
-				//colm_tree_upref( prg, prg->trueVal );
-				vm_push_tree( prg->true_val );
-
-				/* Set up reverse code. Needs no args. */
-				rcode_code( exec, IN_FN );
-				rcode_code( exec, FN_LIST_PUSH_HEAD_BKT );
-				rcode_unit_term( exec );
-				break;
-			}
-			case FN_LIST_PUSH_HEAD_BKT: {
-				debug( prg, REALM_BYTECODE, "FN_LIST_PUSH_HEAD_BKT\n" );
-
-				list_t *list = vm_pop_list();
-				colm_list_detach_head( list );
-				break;
-			}
-			case FN_LIST_PUSH_TAIL_WC: {
-				short gen_id;
-				read_half( gen_id );
-
-				debug( prg, REALM_BYTECODE, "FN_LIST_PUSH_TAIL_WC\n" );
-
-				list_t *list = vm_pop_list();
-				if ( list == 0 )
-					runtime_error( prg, "push to a nil list" );
-				struct_t *s = vm_pop_struct();
-				if ( s == 0 )
-					runtime_error( prg, "pushing a nil element" );
-
-				list_el_t *list_el = colm_struct_to_list_el( prg, s, gen_id );
-				colm_list_append( list, list_el );
-
-				//colm_tree_upref( prg, prg->trueVal );
-				vm_push_tree( prg->true_val );
-				break;
-			}
-			case FN_LIST_PUSH_TAIL_WV: {
-				short gen_id;
-				read_half( gen_id );
-
-				debug( prg, REALM_BYTECODE, "FN_LIST_PUSH_TAIL_WV\n" );
-
-				list_t *list = vm_pop_list();
-				if ( list == 0 )
-					runtime_error( prg, "push to a nil list" );
-				struct_t *s = vm_pop_struct();
-				if ( s == 0 )
-					runtime_error( prg, "pushing a nil element" );
-
-				list_el_t *list_el = colm_struct_to_list_el( prg, s, gen_id );
-				colm_list_append( list, list_el );
-
-				//colm_tree_upref( prg, prg->trueVal );
-				vm_push_tree( prg->true_val );
-
-				/* Set up reverse code. Needs no args. */
-				rcode_code( exec, IN_FN );
-				rcode_code( exec, FN_LIST_PUSH_TAIL_BKT );
-				rcode_unit_term( exec );
-				break;
-			}
-			case FN_LIST_PUSH_TAIL_BKT: {
-				debug( prg, REALM_BYTECODE, "FN_LIST_PUSH_TAIL_BKT\n" );
-
-				list_t *list = vm_pop_list();
-				colm_list_detach_tail( list );
-				break;
-			}
-			case FN_LIST_POP_TAIL_WC: {
-				short gen_id;
-				read_half( gen_id );
-
-				debug( prg, REALM_BYTECODE, "FN_LIST_POP_TAIL_WC\n" );
-
-				list_t *list = vm_pop_list();
-				pop_check( prg, list );
-
-				list_el_t *tail = list->tail;
-				colm_list_detach_tail( list );
-				struct_t *s = colm_generic_el_container( prg, tail, gen_id );
-
-				vm_push_struct( s );
-				break;
-			}
-			case FN_LIST_POP_TAIL_WV: {
-				short gen_id;
-				read_half( gen_id );
-
-				debug( prg, REALM_BYTECODE, "FN_LIST_POP_TAIL_WV\n" );
-
-				list_t *list = vm_pop_list();
-				pop_check( prg, list );
-
-				list_el_t *tail = list->tail;
-				colm_list_detach_tail( list );
-				struct_t *s = colm_generic_el_container( prg, tail, gen_id );
-
-				vm_push_struct( s );
-
-				/* Set up reverse. */
-				rcode_code( exec, IN_FN );
-				rcode_code( exec, FN_LIST_POP_TAIL_BKT );
-				rcode_half( exec, gen_id );
-				rcode_word( exec, (word_t)s );
-				rcode_unit_term( exec );
-				break;
-			}
-			case FN_LIST_POP_TAIL_BKT: {
-				short gen_id;
-				tree_t *val;
-				read_half( gen_id );
-				read_tree( val );
-
-				debug( prg, REALM_BYTECODE, "FN_LIST_POP_TAIL_BKT\n" );
-
-				list_t *list = vm_pop_list();
-				struct_t *s = (struct_t*) val;
-
-				list_el_t *list_el = colm_struct_to_list_el( prg, s, gen_id );
-
-				colm_list_append( list, list_el );
-				break;
-			}
-			case FN_LIST_POP_HEAD_WC: {
-				short gen_id;
-				read_half( gen_id );
-
-				debug( prg, REALM_BYTECODE, "FN_LIST_POP_HEAD_WC\n" );
-
-				list_t *list = vm_pop_list();
-				pop_check( prg, list );
-
-				list_el_t *head = list->head;
-				colm_list_detach_head( list );
-				struct_t *s = colm_generic_el_container( prg, head, gen_id );
-
-				vm_push_struct( s );
-				break;
-			}
-			case FN_LIST_POP_HEAD_WV: {
-				short gen_id;
-				read_half( gen_id );
-
-				debug( prg, REALM_BYTECODE, "FN_LIST_POP_HEAD_WV\n" );
-
-				list_t *list = vm_pop_list();
-				pop_check( prg, list );
-
-				list_el_t *head = list->head;
-				colm_list_detach_head( list );
-				struct_t *s = colm_generic_el_container( prg, head, gen_id );
-
-				vm_push_struct( s );
-
-				/* Set up reverse. The result comes off the list downrefed.
-				 * Need it up referenced for the reverse code too. */
-				rcode_code( exec, IN_FN );
-				rcode_code( exec, FN_LIST_POP_HEAD_BKT );
-				rcode_half( exec, gen_id );
-				rcode_word( exec, (word_t)s );
-				rcode_unit_term( exec );
-				break;
-			}
-			case FN_LIST_POP_HEAD_BKT: {
-				short gen_id;
-				tree_t *val;
-				read_half( gen_id );
-				read_tree( val );
-
-				debug( prg, REALM_BYTECODE, "FN_LIST_POP_HEAD_BKT\n" );
-
-				list_t *list = vm_pop_list();
-				struct_t *s = (struct_t*) val;
-
-				list_el_t *list_el = colm_struct_to_list_el( prg, s, gen_id );
-
-				colm_list_prepend( list, list_el );
-				break;
-			}
-			case FN_MAP_FIND: {
-				short gen_id;
-				read_half( gen_id );
-
-				debug( prg, REALM_BYTECODE, "FN_MAP_FIND %hd\n", gen_id );
-
-				map_t *map = vm_pop_map();
-				if ( map == 0 )
-					runtime_error( prg, "find in a nil map" );
-				tree_t *key = vm_pop_tree();
-
-				map_el_t *map_el = colm_map_find( prg, map, key );
-
-				struct colm_struct *strct = map_el != 0 ?
-						colm_generic_el_container( prg, map_el, gen_id ) : 0;
-
-				vm_push_struct( strct );
-
-				if ( map->generic_info->key_type == TYPE_TREE )
-					colm_tree_downref( prg, sp, key );
-				break;
-			}
-			case FN_MAP_INSERT_WC: {
-				short gen_id;
-				read_half( gen_id );
-
-				debug( prg, REALM_BYTECODE, "FN_MAP_INSERT_WC %hd\n", gen_id );
-
-				map_t *map = vm_pop_map();
-				if ( map == 0 )
-					runtime_error( prg, "insert into a nil map" );
-				struct_t *s = vm_pop_struct();
-
-				map_el_t *map_el = insert_el_check( prg, s, gen_id );
-
-				colm_map_insert( prg, map, map_el );
-
-				vm_push_tree( prg->true_val );
-				break;
-			}
-			case FN_MAP_INSERT_WV: {
-				short gen_id;
-				read_half( gen_id );
-
-				debug( prg, REALM_BYTECODE, "FN_MAP_INSERT_WV %hd\n", gen_id );
-
-				map_t *map = vm_pop_map();
-				if ( map == 0 )
-					runtime_error( prg, "insert into a nil map" );
-				struct_t *s = vm_pop_struct();
-
-				map_el_t *map_el = insert_el_check( prg, s, gen_id );
-
-				map_el_t *inserted = colm_map_insert( prg, map, map_el );
-
-				//colm_tree_upref( prg, prg->trueVal );
-				vm_push_tree( prg->true_val );
-
-				rcode_code( exec, IN_FN );
-				rcode_code( exec, FN_MAP_INSERT_BKT );
-				rcode_half( exec, gen_id );
-				rcode_code( exec, inserted != 0 ? 1 : 0 );
-				rcode_word( exec, (word_t)map_el );
-				rcode_unit_term( exec );
-				break;
-			}
-
-			case FN_MAP_INSERT_BKT: {
-				uchar inserted;
-				word_t wmap_el;
-
-				consume_half(); //( gen_id );
-				read_byte( inserted );
-				read_word( wmap_el );
-
-				map_el_t *map_el = (map_el_t*)wmap_el;
-
-				debug( prg, REALM_BYTECODE, "FN_MAP_INSERT_BKT %d\n",
-						(int)inserted );
-
-				map_t *map = vm_pop_map();
-
-				if ( inserted ) 
-					colm_map_detach( prg, map, map_el );
-				break;
-			}
-			case FN_MAP_DETACH_WC: {
-				short gen_id;
-				read_half( gen_id );
-
-				debug( prg, REALM_BYTECODE, "FN_MAP_DETACH_WC %hd\n", gen_id );
-
-				map_t *map = vm_pop_map();
-				if ( map == 0 )
-					runtime_error( prg, "detach from a nil map" );
-				struct_t *s = vm_pop_struct();
-
-				map_el_t *map_el = detach_el_check( prg, map, s, gen_id );
-
-				colm_map_detach( prg, map, map_el );
-
-				vm_push_struct( s );
-				break;
-			}
-			case FN_MAP_DETACH_WV: {
-				short gen_id;
-				read_half( gen_id );
-
-				debug( prg, REALM_BYTECODE, "FN_MAP_DETACH_WV %hd\n", gen_id );
-
-				map_t *map = vm_pop_map();
-				if ( map == 0 )
-					runtime_error( prg, "detach from a nil map" );
-				struct_t *s = vm_pop_struct();
-
-				map_el_t *map_el = detach_el_check( prg, map, s, gen_id );
-
-				colm_map_detach( prg, map, map_el );
-
-				vm_push_struct( s );
-
-				/* Reverse instruction. Puts the element back. */
-				rcode_code( exec, IN_FN );
-				rcode_code( exec, FN_MAP_DETACH_BKT );
-				rcode_half( exec, gen_id );
-				rcode_word( exec, (word_t)map_el );
-				rcode_unit_term( exec );
-				break;
-			}
-			case FN_MAP_DETACH_BKT: {
-				word_t wmap_el;
-
-				consume_half(); //( gen_id );
-				read_word( wmap_el );
-
-				map_el_t *map_el = (map_el_t*)wmap_el;
-
-				debug( prg, REALM_BYTECODE, "FN_MAP_DETACH_BKT\n" );
-
-				map_t *map = vm_pop_map();
-
-				colm_map_insert( prg, map, map_el );
-				break;
-			}
 			case FN_VMAP_INSERT_WC: {
 				debug_decl( short, gen_id );
 				debug_read_half( gen_id );
@@ -5029,7 +4649,15 @@ again:
 				struct_t *value = vm_pop_struct();
 				struct_t *key = vm_pop_struct();
 
-				colm_vmap_insert( prg, map, key, value );
+				/* As colm_vmap_insert(), but an element the map doesn't take,
+				 * since it has the key, is freed at once. */
+				struct generic_info *gi = map->generic_info;
+				struct colm_struct *el = colm_struct_new( prg, gi->el_struct_id );
+				colm_struct_set_field( el, struct_t*, gi->el_offset, key );
+				colm_struct_set_field( el, struct_t*, 0, value );
+				if ( colm_map_insert( prg, map, colm_struct_get_addr( el,
+						map_el_t*, gi->el_offset ) ) == 0 )
+					el_free( prg, sp, el );
 
 				//colm_tree_upref( prg, prg->trueVal );
 				vm_push_tree( prg->true_val );
@@ -5047,7 +4675,15 @@ again:
 				struct_t *value = vm_pop_struct();
 				struct_t *key = vm_pop_struct();
 
-				map_el_t *inserted = colm_vmap_insert( prg, map, key, value );
+				/* As in FN_VMAP_INSERT_WC. */
+				struct generic_info *gi = map->generic_info;
+				struct colm_struct *el = colm_struct_new( prg, gi->el_struct_id );
+				colm_struct_set_field( el, struct_t*, gi->el_offset, key );
+				colm_struct_set_field( el, struct_t*, 0, value );
+				map_el_t *inserted = colm_map_insert( prg, map,
+						colm_struct_get_addr( el, map_el_t*, gi->el_offset ) );
+				if ( inserted == 0 )
+					el_free( prg, sp, el );
 
 				//colm_tree_upref( prg, prg->trueVal );
 				vm_push_tree( prg->true_val );
@@ -5075,8 +4711,13 @@ again:
 
 				map_t *map = vm_pop_map();
 
-				if ( inserted ) 
+				/* The element is in the map as the insert left it. Nothing
+				 * else holds it once it is out. */
+				if ( inserted ) {
 					colm_map_detach( prg, map, map_el );
+					el_free( prg, sp, colm_generic_el_container( prg, map_el,
+							map->generic_info - prg->rtd->generic_info ) );
+				}
 				break;
 			}
 			case FN_VMAP_REMOVE_WC: {
@@ -5092,10 +4733,17 @@ again:
 
 				map_el_t *map_el = colm_vmap_remove( prg, map, key );
 
-				struct colm_struct *strct = map_el != 0 ?
-						colm_generic_el_container( prg, map_el, gen_id ) : 0;
-
-				vm_push_struct( strct );
+				/* The removed value, with a reference of its own, and the
+				 * element goes. */
+				value_t val = 0;
+				if ( map_el != 0 ) {
+					struct colm_struct *el = colm_generic_el_container( prg, map_el, gen_id );
+					val = colm_struct_get_field( el, value_t, 0 );
+					if ( map->generic_info->value_type == TYPE_TREE )
+						colm_tree_upref( prg, (tree_t*)val );
+					el_free( prg, sp, el );
+				}
+				vm_push_value( val );
 
 				if ( map->generic_info->key_type == TYPE_TREE )
 					colm_tree_downref( prg, sp, key );
@@ -5114,10 +4762,17 @@ again:
 
 				map_el_t *map_el = colm_vmap_remove( prg, map, key );
 
-				struct colm_struct *strct = map_el != 0 ?
-						colm_generic_el_container( prg, map_el, gen_id ) : 0;
-
-				vm_push_struct( strct );
+				/* The removed value, as in FN_VMAP_REMOVE_WC. The element
+				 * leaves the heap list: the reverse code holds it now. */
+				value_t val = 0;
+				if ( map_el != 0 ) {
+					struct colm_struct *el = colm_generic_el_container( prg, map_el, gen_id );
+					val = colm_struct_get_field( el, value_t, 0 );
+					if ( map->generic_info->value_type == TYPE_TREE )
+						colm_tree_upref( prg, (tree_t*)val );
+					heap_unlink( prg, el );
+				}
+				vm_push_value( val );
 
 				if ( map->generic_info->key_type == TYPE_TREE )
 					colm_tree_downref( prg, sp, key );
@@ -5144,8 +4799,116 @@ again:
 
 				map_t *map = vm_pop_map();
 
-				if ( map_el != 0 )
+				/* The map doesn't have the key: it is as the remove left it.
+				 * The element goes back on the heap list. */
+				if ( map_el != 0 ) {
 					colm_map_insert( prg, map, map_el );
+					colm_struct_add( prg, colm_generic_el_container( prg, map_el,
+							map->generic_info - prg->rtd->generic_info ) );
+				}
+				break;
+			}
+			case FN_VMAP_CONTAINS: {
+				debug_decl( short, gen_id );
+				debug_read_half( gen_id );
+
+				debug( prg, REALM_BYTECODE, "FN_VMAP_CONTAINS %hd\n", gen_id );
+
+				map_t *map = vm_pop_map();
+				if ( map == 0 )
+					runtime_error( prg, "contains on a nil map" );
+				tree_t *key = vm_pop_tree();
+
+				map_el_t *map_el = colm_map_find( prg, map, key );
+				vm_push_tree( map_el != 0 ? prg->true_val : prg->false_val );
+
+				if ( map->generic_info->key_type == TYPE_TREE )
+					colm_tree_downref( prg, sp, key );
+				break;
+			}
+			case FN_VMAP_SET_WC:
+			case FN_VMAP_SET_WV: {
+				/* Inserts the key with the value, or gives the key the value
+				 * if the map has it already, in one lookup. */
+				int revert = c == FN_VMAP_SET_WV;
+				short gen_id;
+				read_half( gen_id );
+
+				debug( prg, REALM_BYTECODE, "FN_VMAP_SET %d %hd\n", revert, gen_id );
+
+				map_t *map = vm_pop_map();
+				if ( map == 0 )
+					runtime_error( prg, "set in a nil map" );
+				struct_t *value = vm_pop_struct();
+				struct_t *key = vm_pop_struct();
+
+				struct generic_info *gi = map->generic_info;
+				struct colm_struct *el = colm_struct_new( prg, gi->el_struct_id );
+				colm_struct_set_field( el, struct_t*, gi->el_offset, key );
+				colm_struct_set_field( el, struct_t*, 0, value );
+
+				map_el_t *found = 0;
+				map_el_t *inserted = map_insert_el( prg, map,
+						colm_struct_get_addr( el, map_el_t*, gi->el_offset ), &found );
+
+				value_t old = 0;
+				if ( inserted == 0 ) {
+					/* The map has the key. Its element takes the value, and the
+					 * new one, which nothing else saw, goes with its key. */
+					struct colm_struct *fel = colm_generic_el_container( prg, found, gen_id );
+					old = colm_struct_get_field( fel, value_t, 0 );
+					colm_struct_set_field( fel, value_t, 0, (value_t)value );
+					colm_struct_set_field( el, value_t, 0, 0 );
+					el_free( prg, sp, el );
+
+					/* Reverting, the old value's reference goes into the
+					 * reverse code. */
+					if ( !revert && gi->value_type == TYPE_TREE )
+						colm_tree_downref( prg, sp, (tree_t*)old );
+				}
+
+				vm_push_tree( inserted != 0 ? prg->true_val : prg->false_val );
+
+				if ( revert ) {
+					/* Reverse code. The element it added, or the one whose value
+					 * it replaced, with the old value. */
+					rcode_code( exec, IN_FN );
+					rcode_code( exec, FN_VMAP_SET_BKT );
+					rcode_half( exec, gen_id );
+					rcode_code( exec, inserted != 0 ? 1 : 0 );
+					rcode_word( exec, (word_t)( inserted != 0 ? inserted : found ) );
+					rcode_word( exec, (word_t)old );
+					rcode_unit_term( exec );
+				}
+				break;
+			}
+			case FN_VMAP_SET_BKT: {
+				short gen_id;
+				uchar inserted;
+				word_t wmap_el, wold;
+				read_half( gen_id );
+				read_byte( inserted );
+				read_word( wmap_el );
+				read_word( wold );
+
+				debug( prg, REALM_BYTECODE, "FN_VMAP_SET_BKT %d\n", (int)inserted );
+
+				map_t *map = vm_pop_map();
+				map_el_t *map_el = (map_el_t*)wmap_el;
+
+				/* The element is in the map as the set left it. One it added
+				 * goes. */
+				if ( inserted ) {
+					colm_map_detach( prg, map, map_el );
+					el_free( prg, sp, colm_generic_el_container( prg, map_el, gen_id ) );
+				}
+				else {
+					struct colm_struct *el = colm_generic_el_container( prg, map_el, gen_id );
+					value_t cur = colm_struct_get_field( el, value_t, 0 );
+					colm_struct_set_field( el, value_t, 0, (value_t)wold );
+					if ( map->generic_info->value_type == TYPE_TREE )
+						colm_tree_downref( prg, sp, (tree_t*)cur );
+				}
 				break;
 			}
 			case FN_VMAP_FIND: {
@@ -5207,8 +4970,12 @@ again:
 			case FN_VLIST_PUSH_TAIL_BKT: {
 				debug( prg, REALM_BYTECODE, "FN_VLIST_PUSH_TAIL_BKT\n" );
 
+				/* The pushed value is at that end: the list is as the push
+				 * left it. Its element goes. */
 				list_t *list = vm_pop_list();
-				colm_list_detach_tail( list );
+				list_el_t *list_el = colm_list_detach_tail( list );
+				el_free( prg, sp, colm_generic_el_container( prg, list_el,
+						list->generic_info - prg->rtd->generic_info ) );
 				break;
 			}
 			case FN_VLIST_PUSH_HEAD_WC: {
@@ -5251,20 +5018,28 @@ again:
 			case FN_VLIST_PUSH_HEAD_BKT: {
 				debug( prg, REALM_BYTECODE, "FN_VLIST_PUSH_HEAD_BKT\n" );
 
+				/* The pushed value is at that end: the list is as the push
+				 * left it. Its element goes. */
 				list_t *list = vm_pop_list();
-				colm_list_detach_head( list );
+				list_el_t *list_el = colm_list_detach_head( list );
+				el_free( prg, sp, colm_generic_el_container( prg, list_el,
+						list->generic_info - prg->rtd->generic_info ) );
 				break;
 			}
 			case FN_VLIST_POP_HEAD_WC: {
-				debug_decl( short, gen_id );
-				debug_read_half( gen_id );
+				short gen_id;
+				read_half( gen_id );
 
 				debug( prg, REALM_BYTECODE, "FN_VLIST_POP_HEAD_WC %hd\n", gen_id );
 
 				list_t *list = vm_pop_list();
 				pop_check( prg, list );
 
+				/* The value comes off with a reference of its own, and the
+				 * element goes. */
+				list_el_t *list_el = list->head;
 				value_t result = colm_vlist_detach_head( prg, list );
+				el_free( prg, sp, colm_generic_el_container( prg, list_el, gen_id ) );
 				vm_push_value( result );
 				break;
 			}
@@ -5277,39 +5052,53 @@ again:
 				list_t *list = vm_pop_list();
 				pop_check( prg, list );
 
+				/* As in the _WC form, but the reverse code holds the element,
+				 * with its own reference to the value, and it leaves the heap
+				 * list. */
+				list_el_t *list_el = list->head;
 				value_t result = colm_vlist_detach_head( prg, list );
+				struct colm_struct *el = colm_generic_el_container( prg, list_el, gen_id );
+				heap_unlink( prg, el );
 				vm_push_value( result );
 
 				/* Set up reverse. */
 				rcode_code( exec, IN_FN );
 				rcode_code( exec, FN_VLIST_POP_HEAD_BKT );
 				rcode_half( exec, gen_id );
-				rcode_word( exec, (word_t)result );
+				rcode_word( exec, (word_t)el );
 				rcode_unit_term( exec );
 				break;
 			}
 			case FN_VLIST_POP_HEAD_BKT: {
-				tree_t *val;
+				word_t wel;
 				consume_half(); //( gen_id );
-				read_tree( val );
+				read_word( wel );
 
 				debug( prg, REALM_BYTECODE, "FN_VLIST_POP_HEAD_BKT\n" );
 
 				list_t *list = vm_pop_list();
 
-				colm_vlist_prepend( prg, list, (value_t)val );
+				/* The element the pop took off goes back, with its value. */
+				struct colm_struct *el = (struct colm_struct*)wel;
+				colm_struct_add( prg, el );
+				colm_list_prepend( list, colm_struct_get_addr( el, list_el_t*,
+						list->generic_info->el_offset ) );
 				break;
 			}
 			case FN_VLIST_POP_TAIL_WC: {
-				debug_decl( short, gen_id );
-				debug_read_half( gen_id );
+				short gen_id;
+				read_half( gen_id );
 
 				debug( prg, REALM_BYTECODE, "FN_VLIST_POP_TAIL_WC %hd\n", gen_id );
 
 				list_t *list = vm_pop_list();
 				pop_check( prg, list );
 
+				/* The value comes off with a reference of its own, and the
+				 * element goes. */
+				list_el_t *list_el = list->tail;
 				value_t result = colm_vlist_detach_tail( prg, list );
+				el_free( prg, sp, colm_generic_el_container( prg, list_el, gen_id ) );
 				vm_push_value( result );
 				break;
 			}
@@ -5322,27 +5111,37 @@ again:
 				list_t *list = vm_pop_list();
 				pop_check( prg, list );
 
+				/* As in the _WC form, but the reverse code holds the element,
+				 * with its own reference to the value, and it leaves the heap
+				 * list. */
+				list_el_t *list_el = list->tail;
 				value_t result = colm_vlist_detach_tail( prg, list );
+				struct colm_struct *el = colm_generic_el_container( prg, list_el, gen_id );
+				heap_unlink( prg, el );
 				vm_push_value( result );
 
 				/* Set up reverse. */
 				rcode_code( exec, IN_FN );
 				rcode_code( exec, FN_VLIST_POP_TAIL_BKT );
 				rcode_half( exec, gen_id );
-				rcode_word( exec, (word_t)result );
+				rcode_word( exec, (word_t)el );
 				rcode_unit_term( exec );
 				break;
 			}
 			case FN_VLIST_POP_TAIL_BKT: {
-				tree_t *val;
+				word_t wel;
 				consume_half(); //( gen_id );
-				read_tree( val );
+				read_word( wel );
 
 				debug( prg, REALM_BYTECODE, "FN_VLIST_POP_TAIL_BKT\n" );
 
 				list_t *list = vm_pop_list();
 
-				colm_vlist_append( prg, list, (value_t)val );
+				/* The element the pop took off goes back, with its value. */
+				struct colm_struct *el = (struct colm_struct*)wel;
+				colm_struct_add( prg, el );
+				colm_list_append( list, colm_struct_get_addr( el, list_el_t*,
+						list->generic_info->el_offset ) );
 				break;
 			}
 
@@ -5352,7 +5151,7 @@ again:
 				vm_pop_tree();
 				prg->exit_status = vm_pop_type(long);
 				prg->induce_exit = 1;
-				exit( prg->exit_status );
+				exit_now( prg );
 			}
 			case FN_EXIT: {
 				/* The unwind code follows the exit call (exception, see
@@ -5372,10 +5171,8 @@ again:
 				 * unwind stops at, so the unwind can't get back to the host.
 				 * End the process instead, as exit_hard does, once what the
 				 * program printed is out. */
-				if ( exec->export_call ) {
-					flush_streams( prg );
-					exit( prg->exit_status );
-				}
+				if ( exec->export_call )
+					exit_now( prg );
 
 				while ( true ) {
 					/* The call or parse we are in sits on words the stack
@@ -5630,6 +5427,13 @@ again:
 			colm_tree_downref( prg, sp, val );
 			break;
 		}
+		case IN_GET_STRUCT_BKT: {
+			debug_decl( short, field );
+			debug_read_half( field );
+
+			debug( prg, REALM_BYTECODE, "IN_GET_STRUCT_BKT %hd\n", field );
+			break;
+		}
 		case IN_SET_STRUCT_BKT: {
 			debug_decl( short, field );
 			tree_t *val;
@@ -5637,6 +5441,24 @@ again:
 			read_tree( val );
 
 			debug( prg, REALM_BYTECODE, "IN_SET_STRUCT_BKT %hd\n", field );
+
+			colm_tree_downref( prg, sp, val );
+			break;
+		}
+		case IN_GET_RHS_VAL_BKT: {
+			debug_decl( short, pos );
+			debug_read_half( pos );
+
+			debug( prg, REALM_BYTECODE, "IN_GET_RHS_VAL_BKT %hd\n", pos );
+			break;
+		}
+		case IN_SET_RHS_VAL_BKT: {
+			debug_decl( short, pos );
+			tree_t *val;
+			debug_read_half( pos );
+			read_tree( val );
+
+			debug( prg, REALM_BYTECODE, "IN_SET_RHS_VAL_BKT %hd\n", pos );
 
 			colm_tree_downref( prg, sp, val );
 			break;
@@ -5664,56 +5486,15 @@ again:
 			string_free( prg, head );
 			break;
 		}
-		case IN_GET_LIST_MEM_BKT: {
+		case IN_GET_VLIST_MEM_BKT: {
 			debug_decl( short, field );
 			debug_read_half( field );
 
-			debug( prg, REALM_BYTECODE, "IN_GET_LIST_MEM_BKT %hd\n", field );
-			break;
-		}
-		case IN_GET_MAP_MEM_BKT: {
-			debug_decl( short, field );
-			debug_read_half( field );
-
-			debug( prg, REALM_BYTECODE, "IN_GET_MAP_MEM_BKT %hd\n", field );
+			debug( prg, REALM_BYTECODE, "IN_GET_VLIST_MEM_BKT %hd\n", field );
 			break;
 		}
 		case IN_FN: {
 			switch ( *instr++ ) {
-			case FN_LIST_PUSH_HEAD_BKT: {
-				debug( prg, REALM_BYTECODE, "FN_LIST_PUSH_HEAD_BKT\n" );
-				break;
-			}
-			case FN_LIST_POP_HEAD_BKT: {
-				consume_half(); //( genId );
-				consume_word(); //( val );
-
-				debug( prg, REALM_BYTECODE, "FN_LIST_POP_HEAD_BKT\n" );
-
-				break;
-			}
-			case FN_LIST_PUSH_TAIL_BKT: {
-				debug( prg, REALM_BYTECODE, "FN_LIST_PUSH_TAIL_BKT\n" );
-				break;
-			}
-			case FN_LIST_POP_TAIL_BKT: {
-				consume_half(); //( genId );
-				consume_word(); //( val );
-
-				debug( prg, REALM_BYTECODE, "FN_LIST_POP_TAIL_BKT\n" );
-
-				break;
-			}
-			case FN_MAP_INSERT_BKT: {
-				debug_decl( uchar, inserted );
-				consume_half(); //( genId );
-				debug_read_byte( inserted );
-				consume_word(); //( wmapEl );
-
-				debug( prg, REALM_BYTECODE, "FN_MAP_INSERT_BKT %d\n",
-						(int)inserted );
-				break;
-			}
 			case FN_VMAP_INSERT_BKT: {
 				debug_decl( uchar, inserted );
 				consume_half(); //( gen_id );
@@ -5727,18 +5508,37 @@ again:
 
 				break;
 			}
-			case FN_MAP_DETACH_BKT: {
-				consume_half(); //( gen_id );
-				consume_word(); //( wmap_el );
-
-				debug( prg, REALM_BYTECODE, "FN_MAP_DETACH_BKT\n" );
-				break;
-			}
 			case FN_VMAP_REMOVE_BKT: {
-				consume_half(); //( gen_id );
-				consume_word(); //( wmap_el );
+				short gen_id;
+				word_t wmap_el;
+				read_half( gen_id );
+				read_word( wmap_el );
 
 				debug( prg, REALM_BYTECODE, "FN_VMAP_REMOVE_BKT\n" );
+
+				/* Only the reverse code held the element the remove took out. */
+				if ( wmap_el != 0 ) {
+					colm_struct_delete( prg, sp, colm_generic_el_container( prg,
+							(map_el_t*)wmap_el, gen_id ) );
+				}
+				break;
+			}
+			case FN_VMAP_SET_BKT: {
+				short gen_id;
+				uchar inserted;
+				word_t wold;
+				read_half( gen_id );
+				read_byte( inserted );
+				consume_word(); //( wmap_el );
+				read_word( wold );
+
+				debug( prg, REALM_BYTECODE, "FN_VMAP_SET_BKT\n" );
+
+				/* A set that replaced a value kept the old value's reference
+				 * here. */
+				if ( !inserted &&
+						prg->rtd->generic_info[gen_id].value_type == TYPE_TREE )
+					colm_tree_downref( prg, sp, (tree_t*)wold );
 				break;
 			}
 
@@ -5751,16 +5551,26 @@ again:
 			}
 
 			case FN_VLIST_POP_HEAD_BKT: {
-				//word_t result;
+				word_t wel;
 				consume_half(); //( gen_id );
-				consume_word(); //read_word( result );
+				read_word( wel );
+
+				debug( prg, REALM_BYTECODE, "FN_VLIST_POP_HEAD_BKT\n" );
+
+				/* Only the reverse code held the element the pop took off. */
+				colm_struct_delete( prg, sp, (struct colm_struct*)wel );
 				break;
 			}
 
 			case FN_VLIST_POP_TAIL_BKT: {
-				//word_t result;
+				word_t wel;
 				consume_half(); //( gen_id );
-				consume_word(); //read_word( result );
+				read_word( wel );
+
+				debug( prg, REALM_BYTECODE, "FN_VLIST_POP_TAIL_BKT\n" );
+
+				/* Only the reverse code held the element the pop took off. */
+				colm_struct_delete( prg, sp, (struct colm_struct*)wel );
 				break;
 			}
 

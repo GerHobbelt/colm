@@ -21,9 +21,9 @@ The types are:
   xref:3_03_match.adoc#ignore-lists[the patterns chapter] explains
 * structs, in xref:2_02_list_map_struct_alias.adoc#structs[the structs
   section]
-* `list<T>` and `map<K, V>`, and their elements, `list_el<T>` and
-  `map_el<K, V>`, in xref:2_02_list_map_struct_alias.adoc#lists[the lists
-  section] and xref:2_02_list_map_struct_alias.adoc#maps[the maps section]
+* `list<T>` and `map<K, V>`, in
+  xref:2_02_list_map_struct_alias.adoc#lists[the lists section] and
+  xref:2_02_list_map_struct_alias.adoc#maps[the maps section]
 * `parser<T>`
 * `void`, for a function that returns nothing, in
   xref:2_01_basic.adoc#void[the basic types chapter]
@@ -80,7 +80,11 @@ is never nil. A `str` or a tree can be set back to nil: `S = nil`.
 
 Any tree can be assigned to an `any` variable, and a `list<any>` can hold
 trees of different types. An `any` can be assigned to a variable of any tree
-type. Colm doesn't check that the tree has that type.
+type. Colm doesn't check that the tree has that type. A token variable given a
+def or an `il` this way holds a tree with no text of its own, and reading its
+`data`, `file`, `line`, `col` or `pos` stops the program, as
+xref:8_04_error_handling.adoc#run-time-errors[the error handling chapter]
+says.
 
 [[conversions]]
 == Conversions

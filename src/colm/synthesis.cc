@@ -133,20 +133,6 @@ IterImpl::IterImpl( Type type ) :
 	/* A list or map iterator can't take a reference to the current value, set
 	 * it or load it for writing: the compiler refuses a loop variable used
 	 * that way. IN_HALT stops a program if it ever misses one. */
-	case ListEl:
-		inCreateWV =   IN_GEN_ITER_FROM_REF;
-		inCreateWC =   IN_GEN_ITER_FROM_REF;
-		inUnwind =     IN_GEN_ITER_UNWIND;
-		inDestroy =    IN_GEN_ITER_DESTROY;
-		inAdvance =    IN_LIST_ITER_ADVANCE;
-
-		inGetCurR =    IN_GEN_ITER_GET_CUR_R;
-		inGetCurWC =   IN_HALT;
-		inSetCurWC =   IN_HALT;
-		inRefFromCur = IN_HALT;
-		useGenericId = true;
-		break;
-
 	case ListVal:
 		inCreateWV =   IN_GEN_ITER_FROM_REF;
 		inCreateWC =   IN_GEN_ITER_FROM_REF;
@@ -190,14 +176,15 @@ IterImpl::IterImpl( Type type ) :
 		useGenericId = true;
 		break;
 
-	case MapEl:
+	/* A map's keys, in key order. */
+	case MapKey:
 		inCreateWV =   IN_GEN_ITER_FROM_REF;
 		inCreateWC =   IN_GEN_ITER_FROM_REF;
 		inUnwind =     IN_GEN_ITER_UNWIND;
 		inDestroy =    IN_GEN_ITER_DESTROY;
 		inAdvance =    IN_MAP_ITER_ADVANCE;
 
-		inGetCurR =    IN_GEN_ITER_GET_CUR_R;
+		inGetCurR =    IN_GEN_KITER_GET_CUR_R;
 		inGetCurWC =   IN_HALT;
 		inSetCurWC =   IN_HALT;
 		inRefFromCur = IN_HALT;
@@ -358,9 +345,8 @@ long sizeOfField( UniqueType *fieldUT )
 				size = sizeof(rev_tree_iter_t) / sizeof(word_t);
 				break;
 
-			case IterDef::MapEl:
-			case IterDef::ListEl:
 			case IterDef::RevListVal:
+			case IterDef::MapKey:
 				size = sizeof(generic_iter_t) / sizeof(word_t);
 				break;
 
@@ -391,17 +377,6 @@ long sizeOfField( UniqueType *fieldUT )
 	}
 
 	return size;
-}
-
-/* The key of a map element, the only GenericDependentType field. A write to
- * it, or to a child or an attribute inside it, is checked first: the element
- * must not be in a map, which would no longer find it by its key. */
-static void mapElKeyCheck( CodeVect &code, ObjectField *el )
-{
-	if ( el->type == ObjectField::GenericDependentType ) {
-		code.append( IN_MAP_EL_KEY_CHECK );
-		code.appendHalf( el->offset );
-	}
 }
 
 void ObjectDef::referenceField( Compiler *pd, ObjectField *field )
@@ -441,8 +416,6 @@ UniqueType *LangVarRef::loadField( Compiler *pd, CodeVect &code,
 	else {
 		/* If it's a reference then we load it read always. */
 		if ( forWriting ) {
-			mapElKeyCheck( code, el );
-
 			/* The instruction, depends on whether or not we are reverting. */
 			if ( elUT->typeId == TYPE_ITER )
 				code.append( el->iterImpl->inGetCurWC );
@@ -798,8 +771,6 @@ void LangVarRef::setField( Compiler *pd, CodeVect &code,
 	/* Ensure that the field is referenced. */
 	inObject->referenceField( pd, el );
 
-	mapElKeyCheck( code, el );
-
 	if ( exprUT->val()  ) {
 		if ( pd->revertOn && revert )
 			code.append( el->inSetValWV );
@@ -965,19 +936,11 @@ IterImpl *LangVarRef::chooseTriterCall( Compiler *pd,
 		CallArgVect::Iter pe = *args;
 		UniqueType *exprUT = (*pe)->expr->evaluate( pd, unused );
 
-		if ( exprUT->typeId == TYPE_GENERIC && exprUT->generic->typeId == GEN_LIST ) {
-			if ( searchUT == exprUT->generic->elUt )
-				iterImpl = new IterImpl( IterImpl::ListEl );
-			else
-				iterImpl = new IterImpl( IterImpl::ListVal );
-		}
+		if ( exprUT->typeId == TYPE_GENERIC && exprUT->generic->typeId == GEN_LIST )
+			iterImpl = new IterImpl( IterImpl::ListVal );
 
-		if ( exprUT->typeId == TYPE_GENERIC && exprUT->generic->typeId == GEN_MAP ) {
-			if ( searchUT == exprUT->generic->elUt )
-				iterImpl = new IterImpl( IterImpl::MapEl );
-			else
-				iterImpl = new IterImpl( IterImpl::MapVal );
-		}
+		if ( exprUT->typeId == TYPE_GENERIC && exprUT->generic->typeId == GEN_MAP )
+			iterImpl = new IterImpl( IterImpl::MapVal );
 	}
 
 	if ( iterImpl == 0 )
@@ -1565,9 +1528,10 @@ UniqueType *LangTerm::evaluateCast( Compiler *pd, CodeVect &code ) const
 	/* A cast keeps to its kind. A token's text is its own, and a def's is in
 	 * its children, as an il's is. A cast across them would give a token with
 	 * no text, or a def whose text never prints. A cast of an any is checked
-	 * when it runs, and a cast to any isn't checked. */
+	 * when it runs, and a cast to any isn't checked. A ref to a type that
+	 * isn't a tree has no lang el, and is left as it was. */
 	LangEl *from = exprUT->langEl, *to = ut->langEl;
-	if ( from != pd->anyLangEl && to != pd->anyLangEl ) {
+	if ( from != 0 && from != pd->anyLangEl && to != pd->anyLangEl ) {
 		bool fromToken = from->type == LangEl::Term && from != pd->ignoreLangEl;
 		bool toToken = to->type == LangEl::Term;
 		if ( toToken && from == pd->ignoreLangEl )
@@ -2692,10 +2656,12 @@ UniqueType *LangTerm::evaluateMakeTree( Compiler *pd, CodeVect &code ) const
 
 	/* make_tree makes a def, or an il, whose text is in its children. A token
 	 * or a str has text of its own, which make_tree can't give it. An id that
-	 * isn't typeid<T> written out is checked when it runs. */
+	 * isn't typeid<T> written out is checked when it runs. A typeid of a type
+	 * that isn't a tree has no lang el, and evaluating it reports that. */
 	LangExpr *idExpr = args->data[0]->expr;
 	if ( idExpr->type == LangExpr::TermType &&
-			idExpr->term->type == LangTerm::TypeIdType )
+			idExpr->term->type == LangTerm::TypeIdType &&
+			idExpr->term->typeRef->uniqueType->typeId == TYPE_TREE )
 	{
 		LangEl *langEl = idExpr->term->typeRef->uniqueType->langEl;
 		if ( langEl->type == LangEl::Term && langEl != pd->ignoreLangEl )
@@ -2822,14 +2788,11 @@ void LangStmt::compileForIter( Compiler *pd, CodeVect &code ) const
 		case IterDef::User:
 			iterImpl = new IterImpl( IterImpl::User, iterUT->iterDef->func );
 			break;
-		case IterDef::ListEl:
-			iterImpl = new IterImpl( IterImpl::ListEl );
-			break;
 		case IterDef::RevListVal:
 			iterImpl = new IterImpl( IterImpl::RevListVal );
 			break;
-		case IterDef::MapEl:
-			iterImpl = new IterImpl( IterImpl::MapEl );
+		case IterDef::MapKey:
+			iterImpl = new IterImpl( IterImpl::MapKey );
 			break;
 	}
 
@@ -2847,14 +2810,12 @@ void LangStmt::compileForIter( Compiler *pd, CodeVect &code ) const
 			pd, code, lookup, iterCall->langTerm->args );
 
 	/* A loop over a list or a map. Its iterator walks one kind, and gives the
-	 * values or the elements as they are stored. So the argument must be of
-	 * that kind, and the loop variable must take what the iterator gives. */
+	 * values or the keys as they are stored. So the argument must be of that
+	 * kind, and the loop variable must take what the iterator gives. */
 	GenericType *generic = 0;
 	if ( iterImpl->useGenericId ) {
-		bool overMap = iterImpl->type == IterImpl::MapEl ||
-				iterImpl->type == IterImpl::MapVal;
-		bool overEls = iterImpl->type == IterImpl::ListEl ||
-				iterImpl->type == IterImpl::MapEl;
+		bool overMap = iterImpl->type == IterImpl::MapVal ||
+				iterImpl->type == IterImpl::MapKey;
 		const char *kind = overMap ? "map" : "list";
 
 		LangVarRef *iterRef = iterCall->langTerm->varRef;
@@ -2869,23 +2830,15 @@ void LangStmt::compileForIter( Compiler *pd, CodeVect &code ) const
 
 		generic = argUT->generic;
 
-		if ( overEls ) {
-			if ( searchUT != generic->elUt ) {
+		if ( iterImpl->type == IterImpl::MapKey ) {
+			if ( !castAssignment( pd, unused, searchUT, 0, generic->keyUt ) ) {
 				error(loc) << "loop variable " << objField->name <<
-						" must have the " << kind << "'s element type" << endp;
+						" must have the map's key type" << endp;
 			}
 		}
 		else if ( !castAssignment( pd, unused, searchUT, 0, generic->valueUt ) ) {
-			/* With no iterator named, the element type selects the elements. */
-			if ( iterUT->iterDef->type == IterDef::Tree ) {
-				error(loc) << "loop variable " << objField->name <<
-						" must have the " << kind <<
-						"'s value type or its element type" << endp;
-			}
-			else {
-				error(loc) << "loop variable " << objField->name <<
-						" must have the " << kind << "'s value type" << endp;
-			}
+			error(loc) << "loop variable " << objField->name <<
+					" must have the " << kind << "'s value type" << endp;
 		}
 	}
 
@@ -3229,9 +3182,8 @@ void Compiler::findLocals( ObjectDef *localFrame, CodeBlock *block )
 						type = LT_Iter;
 						break;
 
-					case IterDef::MapEl:
-					case IterDef::ListEl:
 					case IterDef::RevListVal:
+					case IterDef::MapKey:
 						/* ? */
 						type = LT_Iter;
 						break;
@@ -3512,7 +3464,7 @@ void ObjectField::initField()
 			inGetWC =  IN_GET_RHS_VAL_WC;
 			inGetWV =  IN_GET_RHS_VAL_WV;
 			inSetWC =  IN_SET_RHS_VAL_WC;
-			inSetWV =  IN_SET_RHS_VAL_WC;
+			inSetWV =  IN_SET_RHS_VAL_WV;
 			break;
 
 		/* Inbuilts have instructions intialized outside the cons, at place of

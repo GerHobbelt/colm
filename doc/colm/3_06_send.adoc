@@ -100,6 +100,19 @@ same parser as `P`.
 
 After a parse error, later sends do nothing.
 
+A parser can't be sent to while its parse is waiting for an action to end.
+While a token action, a production's action or a `preeof` block of its
+grammar runs, the parse is stopped in the middle, and a send to the same
+parser would start a second parse over it. So such a send stops the
+program, as xref:8_04_error_handling.adoc#run-time-errors[the error handling
+chapter] says. So do a send of nothing, `+send P []+`, and `+finish()+`.
+That holds in a function the action calls, and in the actions of another
+parser that the action sends to, too. Backing up over an earlier send to the
+parser stops the program then as well: if an action of `Q` sent to `P`, and
+an action of `P` later sends to `Q`, `Q` can't back up over its own action
+while `P`'s runs. A `parse` or a `parse_stop` makes a parser of its own, so
+an action can run one.
+
 == Ending the input
 
 `eos` after the items of a send ends the input after them, as in
@@ -188,6 +201,13 @@ xref:8_04_error_handling.adoc#run-time-errors[the error handling chapter]
 says. So do sending one to a parser or parsing from one, pushing it with
 `+input->push_stream+`, calling its functions, and reading its `+tree+`.
 `+S->close()+` closes a stream.
+
+A directory opens for reading, but reading it stops the program. So does any
+read or write on a stream that the system refuses, such as a write to a full
+disk, as xref:8_04_error_handling.adoc#io-errors[the error handling chapter]
+says. What is sent to a file is written out in blocks, so the write can fail
+at a later `send`, at `+S->close()+`, or when the program ends, which closes
+every stream it left open.
 
 `send S "text"` writes the text to the stream `S`. `print` sends to
 `stdout`: `print "text"` is `send stdout "text"`. `+prints( S, A, B )+`

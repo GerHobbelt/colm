@@ -211,6 +211,8 @@ Colm undoes:
 
 * assignments to the variables of a context and to globals, and to the fields
   of the structs they hold
+* writes into the trees those variables hold, at any depth: setting a child,
+  a token's text, or an attribute that holds a tree or a `str`
 * additions to lists and maps, and removals from them
 * a token action's pulls and pushes on the input
 * sends to another parser, with the parsing they caused
@@ -239,6 +241,18 @@ between two sends to a parser, for example. If the parser later backs up over
 an action that ran before the change, the variable gets back the value it had
 before that action, and the change is lost. While a parse runs, change its
 data only from its actions.
+
+For lists and maps this matters more. Backing up over an action that changed a
+list or a map assumes the list or map is as the parse's actions left it:
+undoing a push takes the value at that end off, undoing a pop or a `remove`
+puts back what it took out, and undoing an `insert` or a `set` takes out the
+key it added, or puts back the value it replaced, without looking at what the
+list or map holds by then. So that it can, the parser keeps what an action's
+pop or `remove` took out until the parser goes, at exit: a list or a map that
+an action changes in a loop grows. A change to such a list or map from outside
+the parse while the parser can still back up over the action, as the main
+program can make between two sends, isn't only lost: when the parser backs up,
+it can corrupt the list or map, or crash the program.
 
 == Rejecting a reduction with data
 

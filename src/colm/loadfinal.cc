@@ -927,12 +927,6 @@ struct LoadColm
 		return TypeRef::cons( typeRef.loc(), TypeRef::List, 0, elType, valType );
 	}
 
-	TypeRef *walkListEl( type_ref typeRef )
-	{
-		TypeRef *valType = walkTypeRef( typeRef._type_ref() );
-		return TypeRef::cons( typeRef.loc(), TypeRef::ListEl, valType );
-	}
-
 	TypeRef *walkValueMap( type_ref typeRef )
 	{
 		TypeRef *keyType = walkTypeRef( typeRef.KeyType() );
@@ -942,14 +936,6 @@ struct LoadColm
 
 		return TypeRef::cons( typeRef.loc(), TypeRef::Map, 0,
 				keyType, elType, valType );
-	}
-
-	TypeRef *walkMapEl( type_ref typeRef )
-	{
-		TypeRef *keyType = walkTypeRef( typeRef.KeyType() );
-		TypeRef *valType = walkTypeRef( typeRef.ValType() );
-
-		return TypeRef::cons( typeRef.loc(), TypeRef::MapEl, 0, keyType, valType );
 	}
 
 	TypeRef *walkTypeRef( type_ref typeRef )
@@ -986,14 +972,6 @@ struct LoadColm
 		}
 		case type_ref::Map: {
 			tr = walkValueMap( typeRef );
-			break;
-		}
-		case type_ref::ListEl: {
-			tr = walkListEl( typeRef );
-			break;
-		}
-		case type_ref::MapEl: {
-			tr = walkMapEl( typeRef );
 			break;
 		}}
 		return tr;
@@ -2600,15 +2578,6 @@ struct LoadColm
 		case struct_item::Precedence:
 			walkPrecedenceDef( structItem.precedence_def() );
 			break;
-//		case struct_item::ListEl:
-//			listElDef( structItem.list_el_def().id().data() );
-//			break;
-//		case struct_item::MapEl: {
-//			map_el_def Def = structItem.map_el_def();
-//			TypeRef *keyTr = walkTypeRef( Def.type_ref() );
-//			mapElDef( Def.id().data(), keyTr );
-//			break;
-//		}
 		case struct_item::Alias:
 			walkAliasDef( structItem.alias_def() );
 			break;
@@ -2654,24 +2623,29 @@ struct LoadColm
 		if ( item.RED_LHS() != 0 ) {
 			ReduceTextItem *rti = new ReduceTextItem;
 			rti->type = ReduceTextItem::LhsRef;
+			rti->txt = item.RED_LHS().text().c_str();
+			rti->loc = item.RED_LHS().loc();
 			list.append( rti );
 		}
 		else if ( item.RED_RHS_REF() != 0 ) {
 			ReduceTextItem *rti = new ReduceTextItem;
 			rti->type = ReduceTextItem::RhsRef;
 			rti->txt = item.RED_RHS_REF().text().c_str();
+			rti->loc = item.RED_RHS_REF().loc();
 			list.append( rti );
 		}
 		else if ( item.RED_TREE_REF() != 0 ) {
 			ReduceTextItem *rti = new ReduceTextItem;
 			rti->type = ReduceTextItem::TreeRef;
 			rti->txt = item.RED_TREE_REF().text().c_str();
+			rti->loc = item.RED_TREE_REF().loc();
 			list.append( rti );
 		}
 		else if ( item.RED_RHS_LOC() != 0 ) {
 			ReduceTextItem *rti = new ReduceTextItem;
 			rti->type = ReduceTextItem::RhsLoc;
 			rti->txt = item.RED_RHS_LOC().text().c_str();
+			rti->loc = item.RED_RHS_LOC().loc();
 			list.append( rti );
 		}
 		else if ( item.RED_RHS_NREF() != 0 ) {

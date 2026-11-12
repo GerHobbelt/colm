@@ -161,7 +161,8 @@ StructEl *TypeRef::declareListEl( Compiler *pd, TypeRef *valType )
 
 	objectDef->rootScope->insertField( of->name, of );
 
-	return declareStruct( pd, pd->rootNamespace, name, structDef );
+	/* In no namespace's type map: a program can't name a list's element. */
+	return declareStruct( pd, 0, name, structDef );
 }
 
 void ConsItemList::resolve( Compiler *pd )
@@ -257,7 +258,8 @@ StructEl *TypeRef::declareMapElStruct( Compiler *pd, TypeRef *keyType, TypeRef *
 
 	objectDef->rootScope->insertField( of->name, of );
 
-	StructEl *sel = declareStruct( pd, pd->rootNamespace, name, structDef );
+	/* In no namespace's type map: a program can't name a map's element. */
+	StructEl *sel = declareStruct( pd, 0, name, structDef );
 	return sel;
 }
 
@@ -900,8 +902,19 @@ void Compiler::resolvePrecedence()
 void Compiler::resolveReductionActions()
 {
 	for ( ReductionVect::Iter r = rootNamespace->reductions; r.lte(); r++ ) {
-		for ( ReduceNonTermList::Iter rni = (*r)->reduceNonTerms; rni.lte(); rni++ )
+		for ( ReduceNonTermList::Iter rni = (*r)->reduceNonTerms; rni.lte(); rni++ ) {
 			rni->nonTerm->resolveType( this );
+
+			/* The members of a value aren't in a production, so they can't
+			 * refer to one. */
+			for ( ReduceTextItemList::Iter i = rni->itemList; i.lte(); i++ ) {
+				if ( i->type != ReduceTextItem::Txt ) {
+					error( i->loc ) << i->txt << " in the value of " <<
+							rni->nonTerm->typeName << ": only a reduction "
+							"action can refer to a production" << endp;
+				}
+			}
+		}
 
 		for ( ReduceActionList::Iter rai = (*r)->reduceActions; rai.lte(); rai++ )
 			rai->nonTerm->resolveType( this );
