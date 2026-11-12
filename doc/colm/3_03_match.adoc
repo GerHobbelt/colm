@@ -225,6 +225,14 @@ Assigning to a child of a tree changes the tree: `S.Name = cons id "height"`
 replaces the `Name` child of `S`. A label from a `match` is a copy, so
 assigning to it changes the label, and leaves the tree as it was.
 
+A child can't be nil. Assigning nil to one, as `S.Name = nil` does, or
+assigning a variable that holds nil, stops the program: it prints
+`fatal: setting a child to nil` and exits with status 1, as
+xref:8_04_error_handling.adoc#run-time-errors[the error handling chapter]
+says. It stops even when the production of `S` has no `Name`. An attribute,
+which xref:3_05_reduction.adoc#attributes[the attributes section] describes,
+can be set to nil.
+
 Ignored text belongs to the token before it. Ignored text at the start of the
 input, before any token, belongs to the first token. So a tree that is
 replaced takes the ignored text after it with it, and the ignored text before
@@ -327,8 +335,18 @@ actions.
 Use `make_tree` only for a def with one production. Make a tree of a def
 with more than one production with `cons`. Colm doesn't check that the
 children fit the production: give it one tree of each element's type, in
-order. A literal in backtick form has no `typeid`, so the def's production
-must use named tokens, such as `+token equals /'='/+`, not literals.
+order. It does check that none of them is nil: a nil child stops the
+program, which prints `fatal: make_tree with a nil child` and exits with
+status 1. `make_tree` can't make a token or a `str`, which have text of their
+own: `make_tree( typeid<T> )` with `T` a token type or `str` is an error,
+`make_tree cannot make a token or str`. Given the id of such a type another
+way, as in a variable, it stops the program, which prints
+`fatal: make_tree of a token type or str` and exits with status 1. Make a
+token with `make_token`. A literal in backtick form has no `typeid`, so the
+def's production must use named tokens, such as `+token equals /'='/+`, not
+literals.
+`make_tree` also makes a list of ignored text, as <<ignore-lists,the last
+section>> explains.
 
 [source,colm]
 .pat_make.lm
@@ -345,3 +363,49 @@ include::code/pat_make.exp[]
 `make_setting` makes a token of each type, and a setting from them. The
 tokens have no ignored text, so the setting has no spaces. It matches a
 pattern with spaces all the same, since ignored text doesn't count.
+
+[[ignore-lists]]
+== Ignored text: `il`
+
+The ignored text around a tree is kept in trees of the type `il`, ignore
+lists. An ignore list holds the ignore tokens of one stretch of ignored text,
+in order, as its children. A plain loop, a pattern and a label never see
+ignore lists. A loop over `with_ignore( T )`, in
+xref:1_06_iterators.adoc#iterators[the iterators chapter], visits them, with
+`il` as the loop variable's type. Printing an `il`, or `%I`, gives its text.
+`$I` gives nothing, since all of it is ignored text.
+
+`+make_tree( typeid<il>, Ignore, ... )+` makes an ignore list of the tokens it
+is given, which are ignore tokens, such as ones `make_token` makes.
+`make_tree( typeid<il> )` makes an empty one. Assigning an ignore list to the
+loop variable puts it in place of the one the loop is at.
+
+This program prints the comments in its input, then puts a line break in
+place of each stretch of ignored text:
+
+[source,colm]
+.pat_ignore.lm
+----
+include::code/pat_ignore.lm[]
+----
+
+It reads this input:
+
+----
+include::code/pat_ignore.in[]
+----
+
+and prints:
+
+----
+include::code/pat_ignore.exp[]
+----
+
+`child( I )` visits the tokens of the ignore list, and `comment` as the loop
+variable's type picks out the comments. `NL` is declared as an `il` because
+`make_tree` gives an `any`, which can't be assigned to the loop variable.
+
+An `il` has no text of its own, so `cast<il> X` is an error, and so is
+`make_token( typeid<il>, Text )`. Outside a namespace or context, a program
+can't define a type named `il`, nor one named `_notoken`, a type colm keeps
+for its own use.

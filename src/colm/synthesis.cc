@@ -130,6 +130,9 @@ IterImpl::IterImpl( Type type ) :
 		useSearchUT = true;
 		break;
 	
+	/* A list or map iterator can't take a reference to the current value, set
+	 * it or load it for writing: the compiler refuses a loop variable used
+	 * that way. IN_HALT stops a program if it ever misses one. */
 	case ListEl:
 		inCreateWV =   IN_GEN_ITER_FROM_REF;
 		inCreateWC =   IN_GEN_ITER_FROM_REF;
@@ -138,9 +141,9 @@ IterImpl::IterImpl( Type type ) :
 		inAdvance =    IN_LIST_ITER_ADVANCE;
 
 		inGetCurR =    IN_GEN_ITER_GET_CUR_R;
-//		inGetCurWC =   //IN_LIST_ITER_GET_CUR_WC;
-//		inSetCurWC =   //IN_HALT;
-//		inRefFromCur = //IN_LIST_ITER_REF_FROM_CUR;
+		inGetCurWC =   IN_HALT;
+		inSetCurWC =   IN_HALT;
+		inRefFromCur = IN_HALT;
 		useGenericId = true;
 		break;
 
@@ -152,9 +155,9 @@ IterImpl::IterImpl( Type type ) :
 		inAdvance =    IN_LIST_ITER_ADVANCE;
 
 		inGetCurR =    IN_GEN_VITER_GET_CUR_R;
-//		inGetCurWC =   //IN_LIST_ITER_GET_CUR_WC;
-//		inSetCurWC =   //IN_HALT;
-//		inRefFromCur = //IN_LIST_ITER_REF_FROM_CUR;
+		inGetCurWC =   IN_HALT;
+		inSetCurWC =   IN_HALT;
+		inRefFromCur = IN_HALT;
 		useGenericId = true;
 		break;
 
@@ -166,9 +169,9 @@ IterImpl::IterImpl( Type type ) :
 		inAdvance =    IN_REV_LIST_ITER_ADVANCE;
 
 		inGetCurR =    IN_GEN_VITER_GET_CUR_R;
-//		inGetCurWC =   //IN_LIST_ITER_GET_CUR_WC;
-//		inSetCurWC =   //IN_HALT;
-//		inRefFromCur = //IN_LIST_ITER_REF_FROM_CUR;
+		inGetCurWC =   IN_HALT;
+		inSetCurWC =   IN_HALT;
+		inRefFromCur = IN_HALT;
 		useGenericId = true;
 		break;
 
@@ -181,9 +184,9 @@ IterImpl::IterImpl( Type type ) :
 		inAdvance =    IN_MAP_ITER_ADVANCE;
 
 		inGetCurR =    IN_GEN_VITER_GET_CUR_R;
-		inGetCurWC =   IN_GEN_VITER_GET_CUR_R; //IN_HALT; //IN_LIST_ITER_GET_CUR_WC;
-//		inSetCurWC =   IN_HALT;//IN_HALT;
-//		inRefFromCur = IN_HALT;//IN_LIST_ITER_REF_FROM_CUR;
+		inGetCurWC =   IN_HALT;
+		inSetCurWC =   IN_HALT;
+		inRefFromCur = IN_HALT;
 		useGenericId = true;
 		break;
 
@@ -195,9 +198,9 @@ IterImpl::IterImpl( Type type ) :
 		inAdvance =    IN_MAP_ITER_ADVANCE;
 
 		inGetCurR =    IN_GEN_ITER_GET_CUR_R;
-//		inGetCurWC =   //IN_LIST_ITER_GET_CUR_WC;
-//		inSetCurWC =   //IN_HALT;
-//		inRefFromCur = //IN_LIST_ITER_REF_FROM_CUR;
+		inGetCurWC =   IN_HALT;
+		inSetCurWC =   IN_HALT;
+		inRefFromCur = IN_HALT;
 		useGenericId = true;
 		break;
 
@@ -390,9 +393,28 @@ long sizeOfField( UniqueType *fieldUT )
 	return size;
 }
 
+/* The key of a map element, the only GenericDependentType field. A write to
+ * it, or to a child or an attribute inside it, is checked first: the element
+ * must not be in a map, which would no longer find it by its key. */
+static void mapElKeyCheck( CodeVect &code, ObjectField *el )
+{
+	if ( el->type == ObjectField::GenericDependentType ) {
+		code.append( IN_MAP_EL_KEY_CHECK );
+		code.appendHalf( el->offset );
+	}
+}
+
 void ObjectDef::referenceField( Compiler *pd, ObjectField *field )
 {
 	field->beenReferenced = true;
+}
+
+/* The variable of a loop over a list or a map. Its iterator gives the values
+ * or the elements as they are stored, and has no instructions to take a
+ * reference to the current one, to set it, or to load it for writing. */
+static bool genericLoopVar( ObjectField *el )
+{
+	return el->iterImpl != 0 && el->iterImpl->useGenericId;
 }
 
 UniqueType *LangVarRef::loadField( Compiler *pd, CodeVect &code, 
@@ -419,6 +441,8 @@ UniqueType *LangVarRef::loadField( Compiler *pd, CodeVect &code,
 	else {
 		/* If it's a reference then we load it read always. */
 		if ( forWriting ) {
+			mapElKeyCheck( code, el );
+
 			/* The instruction, depends on whether or not we are reverting. */
 			if ( elUT->typeId == TYPE_ITER )
 				code.append( el->iterImpl->inGetCurWC );
@@ -512,6 +536,10 @@ long LangVarRef::loadQualificationRefs( Compiler *pd, CodeVect &code,
 			}
 		}
 		else if ( el->iterImpl != 0 ) {
+			if ( genericLoopVar( el ) ) {
+				error(qi->loc) << "cannot take a reference to " << el->name <<
+						", the variable of a loop over a list or a map" << endp;
+			}
 			code.append( el->iterImpl->inRefFromCur );
 			code.appendHalf( el->offset );
 		}
@@ -571,6 +599,11 @@ void LangVarRef::loadQualification( Compiler *pd, CodeVect &code,
 				 * */
 				lfRevert = true;
 			}
+		}
+
+		if ( lfForWriting && genericLoopVar( el ) ) {
+			error(qi->loc) << "cannot write to " << el->name <<
+					", the variable of a loop over a list or a map" << endp;
 		}
 
 		UniqueType *qualUT = loadField( pd, code, searchScope->owningObj, 
@@ -765,6 +798,8 @@ void LangVarRef::setField( Compiler *pd, CodeVect &code,
 	/* Ensure that the field is referenced. */
 	inObject->referenceField( pd, el );
 
+	mapElKeyCheck( code, el );
+
 	if ( exprUT->val()  ) {
 		if ( pd->revertOn && revert )
 			code.append( el->inSetValWV );
@@ -899,6 +934,10 @@ ObjectField *LangVarRef::evaluateRef( Compiler *pd, CodeVect &code, long pushCou
 		}
 	}
 	else if ( lookup.objField->iterImpl != 0 ) {
+		if ( genericLoopVar( lookup.objField ) ) {
+			error(loc) << "cannot take a reference to " << lookup.objField->name <<
+					", the variable of a loop over a list or a map" << endp;
+		}
 		code.append( lookup.objField->iterImpl->inRefFromCur );
 		code.appendHalf( lookup.objField->offset );
 	}
@@ -1373,6 +1412,59 @@ static void checkParserContext( const FieldInit *arg, UniqueType *argUT,
 			qualifiedName( argUT->structEl ) << endp;
 }
 
+/* The context a def or a token is defined in, or 0. A literal's is the
+ * context of the lex block that defines it. */
+static StructDef *elContext( LangEl *lel )
+{
+	if ( lel->isLiteral && lel->tokenDef != 0 )
+		return lel->tokenDef->contextIn;
+	return lel->contextIn;
+}
+
+/* The first def or token, in production order, that the grammar of lel uses,
+ * directly or through other defs, and that is defined in a context other than
+ * own. The defs of own and the defs outside any context are looked through. */
+static LangEl *otherContextEl( LangEl *lel, StructDef *own, BstSet<LangEl*> &seen )
+{
+	if ( !seen.insert( lel ) )
+		return 0;
+
+	for ( LelProdList::Iter prod = lel->prodList; prod.lte(); prod++ ) {
+		for ( ProdElList::Iter pe = *prod->prodElList; pe.lte(); pe++ ) {
+			LangEl *el = pe->langEl;
+			if ( el == 0 )
+				continue;
+
+			StructDef *context = elContext( el );
+			if ( context != 0 && context != own )
+				return el;
+
+			if ( el->type == LangEl::NonTerm ) {
+				LangEl *found = otherContextEl( el, own, seen );
+				if ( found != 0 )
+					return found;
+			}
+		}
+	}
+	return 0;
+}
+
+/* A parse runs the actions of the defs and tokens its type's grammar uses, and
+ * an action written in a context uses the context the parse is given. A parse
+ * can be given only the context of its own type, so a type whose grammar uses
+ * the defs or tokens of another context can't be parsed. */
+static void checkGrammarContext( const InputLoc &loc, LangEl *root )
+{
+	BstSet<LangEl*> seen;
+	LangEl *el = otherContextEl( root, root->contextIn, seen );
+	if ( el != 0 ) {
+		String context = qualifiedName( elContext( el )->structEl );
+		error( loc ) << root->declName << " can't be parsed: its grammar uses " <<
+				el->declName << ", of context " << context << ", and " <<
+				root->declName << " isn't in " << context << endp;
+	}
+}
+
 UniqueType *LangTerm::evaluateNew( Compiler *pd, CodeVect &code ) const
 {
 	/* What is being newstructed. */
@@ -1381,16 +1473,28 @@ UniqueType *LangTerm::evaluateNew( Compiler *pd, CodeVect &code ) const
 	if ( newUT->typeId != TYPE_STRUCT && newUT->typeId != TYPE_GENERIC )
 		error(loc) << "can only new a struct or generic" << endp;
 
+	/* An input works through an impl that only a parser makes. */
+	if ( newUT == pd->uniqueTypeInput )
+		error(loc) << "cannot new an _input: a parser makes its input" << endp;
+
+	/* A parser gets its input from sends, never from new. One of a type in a
+	 * context is given the context, and nothing else. */
 	bool context = false;
-	if ( newUT->typeId == TYPE_GENERIC &&
-			newUT->generic->typeId == GEN_PARSER &&
-			newUT->generic->elUt->langEl->contextIn != 0 )
-	{
-		if ( fieldInitArgs != 0 && fieldInitArgs->length() > 1 ) {
-			error(loc) << "new parser<" << newUT->generic->elUt->langEl->declName <<
-					"> takes one argument, its context" << endp;
+	if ( newUT->parser() ) {
+		LangEl *langEl = newUT->generic->elUt->langEl;
+		checkGrammarContext( loc, langEl );
+
+		if ( langEl->contextIn != 0 ) {
+			if ( fieldInitArgs != 0 && fieldInitArgs->length() > 1 ) {
+				error(loc) << "new parser<" << langEl->declName <<
+						"> takes one argument, its context" << endp;
+			}
+			context = true;
 		}
-		context = true;
+		else if ( fieldInitArgs != 0 && fieldInitArgs->length() > 0 ) {
+			error(loc) << "new parser<" << langEl->declName <<
+					"> takes no arguments" << endp;
+		}
 	}
 
 	if ( newUT->typeId == TYPE_GENERIC ) {
@@ -1419,17 +1523,15 @@ UniqueType *LangTerm::evaluateNew( Compiler *pd, CodeVect &code ) const
 			/* Eval what we are initializing with. */
 			UniqueType *argUT = fieldInitArgs->data[i]->expr->evaluate( pd, code );
 
-			if ( argUT == pd->uniqueTypeInput ) {
-				code.append( IN_SET_PARSER_INPUT );
-			}
-			else if ( argUT->typeId == TYPE_STRUCT ) {
+			if ( argUT->typeId == TYPE_STRUCT ) {
 				checkParserContext( fieldInitArgs->data[i], argUT,
 						newUT->generic->elUt->langEl );
 				code.append( IN_SET_PARSER_CONTEXT );
 				contextGiven = true;
 			}
 			else {
-				error(loc) << "cannot initialize parser with this type, context or input only" << endp;
+				error(loc) << "new parser<" << newUT->generic->elUt->langEl->declName <<
+						"> takes one argument, its context" << endp;
 			}
 		}
 
@@ -1451,9 +1553,30 @@ UniqueType *LangTerm::evaluateCast( Compiler *pd, CodeVect &code ) const
 	if ( ut->typeId != TYPE_TREE || ut->langEl == pd->strLangEl )
 		error(loc) << "can only cast to a tree type" << endp;
 
+	/* An il holds ignored text in its children and has no text of its own.
+	 * A cast would give it the text of X, which is never printed or freed. */
+	if ( ut->langEl == pd->ignoreLangEl )
+		error(loc) << "cannot cast to il" << endp;
+
 	UniqueType *exprUT = expr->evaluate( pd, code );
 	if ( exprUT->typeId != TYPE_TREE && exprUT->typeId != TYPE_REF )
 		error(loc) << "can only cast a tree" << endp;
+
+	/* A cast keeps to its kind. A token's text is its own, and a def's is in
+	 * its children, as an il's is. A cast across them would give a token with
+	 * no text, or a def whose text never prints. A cast of an any is checked
+	 * when it runs, and a cast to any isn't checked. */
+	LangEl *from = exprUT->langEl, *to = ut->langEl;
+	if ( from != pd->anyLangEl && to != pd->anyLangEl ) {
+		bool fromToken = from->type == LangEl::Term && from != pd->ignoreLangEl;
+		bool toToken = to->type == LangEl::Term;
+		if ( toToken && from == pd->ignoreLangEl )
+			error(loc) << "cannot cast il to a token type" << endp;
+		if ( toToken && !fromToken )
+			error(loc) << "cannot cast a def to a token type" << endp;
+		if ( !toToken && fromToken )
+			error(loc) << "cannot cast a token or str to a def type" << endp;
+	}
 
 	code.append( IN_TREE_CAST );
 	code.appendHalf( ut->langEl->id );
@@ -1625,6 +1748,8 @@ UniqueType *LangTerm::evaluateParse( Compiler *pd, CodeVect &code,
 	if ( stop )
 		targetUT->langEl->parseStop = true;
 	int stopId = stop ? targetUT->langEl->id : 0;
+
+	checkGrammarContext( loc, targetUT->langEl );
 
 	bool context = false;
 	if ( fieldInitArgs != 0 ) {
@@ -2479,6 +2604,17 @@ void LangVarRef::assignValue( Compiler *pd, CodeVect &code,
 	if ( lookup.objField->isConst )
 		error(loc) << "field \"" << name << "\" is const" << endp;
 
+	/* input and this, in a token action or a preeof block, are the parse's
+	 * input and context. Nothing sets them: they have no set instructions. A
+	 * qualified name is never one of them, so this->N = 1 still compiles. */
+	if ( lookup.objField->isInbuiltObject() )
+		error(loc) << "cannot assign to \"" << name << "\"" << endp;
+
+	if ( qual->length() == 0 && genericLoopVar( lookup.objField ) ) {
+		error(loc) << "cannot assign to " << name <<
+				", the variable of a loop over a list or a map" << endp;
+	}
+
 	/* Writing guarantees the field is dirty. tree is dirty. */
 	lookup.objField->dirtyTree = true;
 
@@ -2509,6 +2645,17 @@ UniqueType *LangTerm::evaluateMakeToken( Compiler *pd, CodeVect &code ) const
 	int numArgs = args != 0 ? args->length() : 0;
 	if ( numArgs < 2 )
 		error(loc) << "need at least two arguments" << endp;
+
+	/* An il holds ignored text in its children and has no text of its own,
+	 * so make_token can't make one. An id that isn't typeid<il> written out
+	 * goes unchecked. */
+	LangExpr *idExpr = args->data[0]->expr;
+	if ( idExpr->type == LangExpr::TermType &&
+			idExpr->term->type == LangTerm::TypeIdType &&
+			idExpr->term->typeRef->uniqueType->langEl == pd->ignoreLangEl )
+	{
+		error(loc) << "make_token cannot make an il" << endp;
+	}
 
 	for ( CallArgVect::Iter pe = *args; pe.lte(); pe++ ) {
 		/* Evaluate. */
@@ -2542,6 +2689,18 @@ UniqueType *LangTerm::evaluateMakeTree( Compiler *pd, CodeVect &code ) const
 	int numArgs = args != 0 ? args->length() : 0;
 	if ( numArgs < 1 )
 		error(loc) << "need at least one argument" << endp;
+
+	/* make_tree makes a def, or an il, whose text is in its children. A token
+	 * or a str has text of its own, which make_tree can't give it. An id that
+	 * isn't typeid<T> written out is checked when it runs. */
+	LangExpr *idExpr = args->data[0]->expr;
+	if ( idExpr->type == LangExpr::TermType &&
+			idExpr->term->type == LangTerm::TypeIdType )
+	{
+		LangEl *langEl = idExpr->term->typeRef->uniqueType->langEl;
+		if ( langEl->type == LangEl::Term && langEl != pd->ignoreLangEl )
+			error(loc) << "make_tree cannot make a token or str" << endp;
+	}
 
 	for ( CallArgVect::Iter pe = *args; pe.lte(); pe++ ) {
 		/* Evaluate. */
@@ -2995,8 +3154,7 @@ void LangStmt::compile( Compiler *pd, CodeVect &code ) const
 			}
 
 			/* take a reference and yield it. Immediately reset the referece. */
-			varRef->preEvaluateRef( pd, code );
-			ObjectField *objField = varRef->evaluateRef( pd, code, 0 );
+			ObjectField *objField = varRef->preEvaluateRef( pd, code );
 
 			/* A loop takes what an iterator yields as a tree. A loop
 			 * variable holds a value of its loop's search type. */
@@ -3005,6 +3163,15 @@ void LangStmt::compile( Compiler *pd, CodeVect &code ) const
 					yieldTR->searchUniqueType : yieldTR->uniqueType;
 			if ( yieldUT->langEl == 0 )
 				error(varRef->loc) << "can only yield a tree" << endp;
+
+			/* Checked here, before evaluateRef refuses the reference, so the
+			 * error says it is the yield. */
+			if ( varRef->qual->length() == 0 && genericLoopVar( objField ) ) {
+				error(varRef->loc) << "cannot yield " << objField->name <<
+						", the variable of a loop over a list or a map" << endp;
+			}
+
+			varRef->evaluateRef( pd, code, 0 );
 
 			code.append( IN_YIELD );
 

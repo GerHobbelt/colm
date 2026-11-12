@@ -34,6 +34,12 @@ EXTRA_DIST = \
 	cast6.lm \
 	cast7.lm \
 	cast8.lm \
+	cast9.lm \
+	cast10.lm \
+	cast11.lm \
+	cast12.lm \
+	cast13.lm \
+	cast14.lm \
 	collect.lm \
 	commitbt.lm \
 	comperr1.lm \
@@ -53,6 +59,13 @@ EXTRA_DIST = \
 	counting2.lm \
 	counting3.lm \
 	counting4.lm \
+	ctxgram1.lm \
+	ctxgram2.lm \
+	ctxgram3.lm \
+	ctxgram4.lm \
+	ctxgram5.lm \
+	ctxgram6.lm \
+	ctxgram7.lm \
 	ctxthis1.lm \
 	ctxthis2.lm \
 	ctxthis3.lm \
@@ -149,13 +162,26 @@ EXTRA_DIST = \
 	ignore3.lm \
 	ignore4.lm \
 	ignore5.lm \
+	ilcast1.lm \
+	ilmake1.lm \
+	ilmake2.lm \
+	ilres1.lm \
+	ilres2.lm \
+	ilres3.lm \
+	ilres4.lm \
+	ilres5.lm \
+	ilres6.lm \
+	ilwork1.lm \
 	include1.lm \
 	indent.lm \
 	inpush1.lm \
 	inpushbt1.lm \
+	inputassign1.lm \
+	inputassign2.lm \
 	inputclose1.lm \
 	inputclose2.lm \
 	inputdel1.lm \
+	inputnew1.lm \
 	inputtree1.lm \
 	inputtree2.lm \
 	island.lm \
@@ -185,9 +211,25 @@ EXTRA_DIST = \
 	locname1.lm \
 	logical1.lm \
 	lookup1.lm \
+	loopvar1.lm \
+	loopvar2.lm \
+	loopvar3.lm \
+	loopvar4.lm \
+	loopvar5.lm \
+	loopvar6.lm \
+	loopvar7.lm \
+	loopvar8.lm \
+	loopvar9.lm \
+	loopvar10.lm \
+	loopvar11.lm \
+	loopvar12.lm \
+	loopvar13.lm \
 	mailbox.lm \
 	maketoken1.lm \
 	maketree1.lm \
+	maketree2.lm \
+	maketree3.lm \
+	maketree4.lm \
 	map1.lm \
 	map2.lm \
 	map3.lm \
@@ -200,6 +242,9 @@ EXTRA_DIST = \
 	mapel1.lm \
 	mapel2.lm \
 	mapelmsg1.lm \
+	mapkey1.lm \
+	mapkey2.lm \
+	mapkey3.lm \
 	mapmsg1.lm \
 	matchex.lm \
 	matchnil1.lm \
@@ -222,6 +267,11 @@ EXTRA_DIST = \
 	namespace9.lm \
 	nestedcomm.lm \
 	new1.lm \
+	newparser1.lm \
+	newparser2.lm \
+	newparser3.lm \
+	newparser4.lm \
+	newparser5.lm \
 	nilchild1.lm \
 	nilchild2.lm \
 	nilchildmsg1.lm \
@@ -257,6 +307,10 @@ EXTRA_DIST = \
 	outfile2.lm \
 	outfile3.lm \
 	parse1.lm \
+	parsermem1.lm \
+	parsermem2.lm \
+	parsermem3.lm \
+	parsermem4.lm \
 	parsetree1.lm \
 	pointer1.lm \
 	postfix.lm \
@@ -269,6 +323,7 @@ EXTRA_DIST = \
 	pull2.lm \
 	pull3.lm \
 	pull4.lm \
+	pullbig1.lm \
 	pullbt1.lm \
 	pullbt2.lm \
 	pullend1.lm \
@@ -298,6 +353,11 @@ EXTRA_DIST = \
 	redecl12.lm \
 	rediv.lm \
 	reduceloc1.lm \
+	reducepast1.lm \
+	reducepast2.lm \
+	reducepast3.lm \
+	reducepast4.lm \
+	reducepast5.lm \
 	ref1.lm \
 	ref2.lm \
 	ref3.lm \
@@ -331,6 +391,7 @@ EXTRA_DIST = \
 	sendnil1.lm \
 	sendnilmsg1.lm \
 	sendstream.lm \
+	setchildnil1.lm \
 	sprintf.lm \
 	stds1.lm \
 	streampush1.lm \
@@ -351,6 +412,8 @@ EXTRA_DIST = \
 	tags3.lm \
 	tags4.lm \
 	tcontext1.lm \
+	thisassign1.lm \
+	thisassign2.lm \
 	til.lm \
 	toppush1.lm \
 	toppush2.lm \
@@ -388,6 +451,7 @@ EXTRA_DIST = \
 	undomap3.lm \
 	undomap4.lm \
 	undomap5.lm \
+	undomap6.lm \
 	undopush1.lm \
 	undosplit1.lm \
 	undosplit2.lm \

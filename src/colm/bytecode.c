@@ -33,6 +33,7 @@
 #include <assert.h>
 #include <string.h>
 #include <stdbool.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <signal.h>
@@ -422,14 +423,16 @@ static void stream_undo_append_stream( program_t *prg, tree_t **sp, struct input
 	is->funcs->undo_append_stream( prg, sp, is );
 }
 
-/* A pull of a negative length, or of more than the input has, stops the
- * program. */
+/* A pull of a negative length, of more than INT_MAX characters, which
+ * get_data() can't take, or of more than the input has, stops the program. */
 static tree_t *stream_pull_bc( program_t *prg, tree_t **sp, struct pda_run *pda_run,
 		input_t *input, tree_t *length )
 {
 	long len = ((long)length);
 	if ( len < 0 )
 		runtime_error( prg, "pull of a negative length" );
+	if ( len > INT_MAX )
+		runtime_error( prg, "pull of a length too large" );
 	struct input_impl *impl = input_to_impl( input );
 	head_t *tokdata = colm_stream_pull( prg, sp, pda_run, impl, len );
 	if ( tokdata->length < len )
@@ -471,13 +474,15 @@ static head_t *stream_impl_pull( program_t *prg, struct stream_impl *si, long le
 	return head;
 }
 
-/* A pull of a negative length, or of more than the stream has, stops the
- * program. */
+/* A pull of a negative length, of more than INT_MAX characters, which
+ * get_data() can't take, or of more than the stream has, stops the program. */
 static tree_t *stream_pull_stream_bc( program_t *prg, stream_t *stream, tree_t *length )
 {
 	long len = ((long)length);
 	if ( len < 0 )
 		runtime_error( prg, "pull of a negative length" );
+	if ( len > INT_MAX )
+		runtime_error( prg, "pull of a length too large" );
 	head_t *tokdata = stream_impl_pull( prg, stream_to_impl( stream ), len );
 	if ( tokdata->length < len )
 		runtime_error( prg, "pull past the end of the stream" );
@@ -1849,6 +1854,22 @@ again:
 			colm_struct_set_field( obj, tree_t*, field, val );
 			break;
 		}
+		case IN_MAP_EL_KEY_CHECK: {
+			short field;
+			read_half( field );
+
+			debug( prg, REALM_BYTECODE, "IN_MAP_EL_KEY_CHECK %hd\n", field );
+
+			/* The element is on top, and stays there for the instruction
+			 * that writes the key. That instruction stops on a nil one. */
+			struct_t *strct = (struct_t*)vm_top();
+			if ( strct != 0 ) {
+				map_el_t *map_el = colm_struct_get_addr( strct, map_el_t*, field );
+				if ( map_el->height != 0 )
+					runtime_error( prg, "setting the key of an element in a map" );
+			}
+			break;
+		}
 		case IN_GET_RHS_VAL_R: {
 			debug( prg, REALM_BYTECODE, "IN_GET_RHS_VAL_R\n" );
 			int i, done = 0;
@@ -1893,6 +1914,9 @@ again:
 			tree_t *val = vm_pop_tree();
 			if ( obj == 0 )
 				runtime_error( prg, "setting a child of a nil tree" );
+			/* A child can't be nil. An attribute can: IN_SET_FIELD_TREE_WC sets it. */
+			if ( val == 0 )
+				runtime_error( prg, "setting a child to nil" );
 			colm_tree_downref( prg, sp, obj );
 
 			read_byte( len );
@@ -3428,6 +3452,18 @@ again:
 			for ( i = nargs-1; i >= 0; i-- )
 				arg[i] = vm_pop_tree();
 
+			/* make_tree makes a def or an il. A token or a str has text of its
+			 * own, which make_tree can't give it. */
+			long id = (long)(value_t)arg[0];
+			if ( id < prg->rtd->first_non_term_id && id != LEL_ID_IGNORE )
+				runtime_error( prg, "make_tree of a token type or str" );
+
+			/* Each argument after the type is a child, and a child can't be nil. */
+			for ( i = 1; i < nargs; i++ ) {
+				if ( arg[i] == 0 )
+					runtime_error( prg, "make_tree with a nil child" );
+			}
+
 			tree_t *result = make_tree( prg, arg, nargs );
 			for ( i = 1; i < nargs; i++ )
 				colm_tree_downref( prg, sp, arg[i] );
@@ -3444,6 +3480,20 @@ again:
 			tree_t *tree = vm_pop_tree();
 			if ( tree == 0 )
 				runtime_error( prg, "cast of a nil tree" );
+
+			/* A cast keeps to its kind, which only shows here for a cast of an
+			 * any. A token type takes a tree with text of its own, a token or a
+			 * str. A def type takes one without. */
+			if ( lang_el_id != prg->rtd->any_id ) {
+				int to_token = lang_el_id < prg->rtd->first_non_term_id;
+				if ( to_token && tree->tokdata == 0 ) {
+					runtime_error( prg, tree->id == LEL_ID_IGNORE ?
+							"cast of an il to a token type" :
+							"cast of a def to a token type" );
+				}
+				if ( !to_token && tree->tokdata != 0 )
+					runtime_error( prg, "cast of a token or str to a def type" );
+			}
 
 			tree_t *res = cast_tree( prg, lang_el_id, tree );
 			colm_tree_upref( prg, res );
