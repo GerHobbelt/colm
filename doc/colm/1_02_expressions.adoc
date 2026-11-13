@@ -91,8 +91,8 @@ is the text with the ignored text. `+^X+` is the tree without the ignored
 text around it. xref:3_01_lex.adoc#lexing[The lexing chapter] explains ignored
 text.
 
-`$` and `%` take a tree, an `int` or a `bool`, and `+^+` a tree. Anything else,
-such as a struct or a list, is a compile error:
+`$` and `%` take a tree, an `int`, a `bool` or `nil`, and `+^+` a tree or `nil`.
+Anything else, such as a struct or a list, is a compile error:
 `$ needs a tree, an int or a bool`, or `+^ needs a tree+`. A str has no ignored
 text, so `+^S+` is `S`.
 
@@ -180,7 +180,8 @@ when it runs, against the tree the `any` holds. When the kinds differ, it
 stops the program, which prints `fatal: cast of a def to a token type`,
 `fatal: cast of an il to a token type` or
 `fatal: cast of a token or str to a def type`, and exits with status 1. A cast
-to `any` isn't checked.
+to `any` gives `X` as it is, with its own type, as assigning it to an `any`
+variable does. Only a nil `X` stops the program.
 
 In this program, `show` takes only a `name`. A `word` is cast to a `name` to
 pass it:

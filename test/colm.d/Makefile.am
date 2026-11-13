@@ -42,6 +42,7 @@ EXTRA_DIST = \
 	cast13.lm \
 	cast14.lm \
 	cast15.lm \
+	cast16.lm \
 	childwrite1.lm \
 	childwrite2.lm \
 	childwrite3.lm \
@@ -59,6 +60,7 @@ EXTRA_DIST = \
 	construct4.lm \
 	construct5.lm \
 	construct6.lm \
+	construct7.lm \
 	constructex.lm \
 	context1.lm \
 	context2.lm \
@@ -379,6 +381,7 @@ EXTRA_DIST = \
 	prefixop3.lm \
 	prefixop4.lm \
 	prefixop5.lm \
+	prefixop6.lm \
 	print1.lm \
 	prints.lm \
 	pull1.lm \
@@ -439,6 +442,7 @@ EXTRA_DIST = \
 	ref7.lm \
 	ref8.lm \
 	ref9.lm \
+	ref10.lm \
 	refcond1.lm \
 	regignbt1.lm \
 	regignbt2.lm \
@@ -462,6 +466,7 @@ EXTRA_DIST = \
 	return7.lm \
 	return8.lm \
 	return9.lm \
+	return10.lm \
 	rhsref1.lm \
 	rhsref2.lm \
 	rubyhere.lm \
