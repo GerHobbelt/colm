@@ -274,11 +274,13 @@ runs later in that statement, a call of a function, a parse, or a send to or
 `finish` of a parser, could send to it, so the setup ends there. Giving the
 variable another new object starts the setup of that one.
 
-The setup doesn't reach into a loop, unless the object is made in the loop: a
-loop's body runs again after the statements that follow it in the body. Nor
-does it reach into a function. The setup of an object in a global also ends at
-the first statement that calls a function, parses, sends to a parser or
-finishes one: that code can reach the global.
+The setup doesn't reach into a loop's body, or into a `while` loop's condition,
+unless the object is made in the body: the body runs again after the
+statements that follow it in the body, and the condition runs again after the
+body. Nor does it reach into a function. The setup of an object in a global
+also ends at the first statement that calls a function, parses, sends to a
+parser or finishes one, or yields, which runs the loop's body: that code can
+reach the global.
 
 Anywhere else, colm doesn't compile a change to a context object through a
 reference to it: between two sends to its parser, after its parse, in a
@@ -301,8 +303,11 @@ What goes into a context object as it is set up is new: an object made with
 could be changed through another reference while a parser can back up. Colm
 stops with the error
 `only a new object, nil or what C holds can go into C as it is set up`.
-An `int`, a `str` or a tree can come from anywhere: a tree is copied when it
-is written.
+An `int`, a `str` or a tree can come from anywhere, since a tree is copied
+when it is written. But an attribute of a tree, or of a tree below it, can
+hold a list, map, struct or parser, and a copy of the tree shares that. Such a
+tree goes in only as a `cons` or a `parse` makes it, from nothing else that
+holds one, and outside the parse's actions it is read in place too.
 
 Outside its parse's actions, the program reads a context object's variables,
 and the lists, maps, structs and parsers they hold in place, through `+->+`,

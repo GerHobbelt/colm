@@ -28,8 +28,10 @@ A `Compiler::SetupWindow` is open while a variable's object is being set up.
   (`LangStmt::compile()`, `AssignType`).
 - **It covers** the rest of its statement list, if and else branches
   included (`compileStmtList()`), but no loop body it is outside of
-  (`compileLoopBody()` counts `loopDepth`): the body runs again after what
-  follows it. Each code block starts with none (`CodeBlock::compile()`).
+  (`compileLoopBody()` counts `loopDepth`), and no `while` loop's test
+  (`compileWhile()` evaluates it a loop deeper): the body runs again after
+  what follows it, and the test after the body. Each code block starts with
+  none (`CodeBlock::compile()`).
 - **It ends at once** where the variable is used as a value, in
   `LangVarRef::evaluate()` (`closeSetupWindow()`): given to a parse, a
   function or another variable, returned or tested.
@@ -43,7 +45,8 @@ A `Compiler::SetupWindow` is open while a variable's object is being set up.
   by name), it also ends where other code runs, which could reach the
   variable, give the object to a parser and send to it
   (`endReachableSetups()`): a call of a user or host function, a parse, a send
-  to a parser, a parser's `finish`, a user iterator's loop.
+  to a parser, a parser's `finish`, a user iterator's loop, and a `yield`,
+  which runs the loop's body.
 
 ## Changes
 
@@ -69,7 +72,12 @@ The error is at the context step:
 `LangVarRef::checkContextValue()` refuses a value reached through a context
 reference whose type is a list, a map, a parser, a stream, an input or a
 struct that isn't a context (`ctxHeldRef()`), whether it is a name's value
-(`evaluate()`) or a builtin call's result (`evaluateCall()`):
+(`evaluate()`) or a builtin call's result (`evaluateCall()`). A tree type
+counts too when an attribute of it, or of a tree that can be below it, can
+hold one, since a copy of the tree shares what the attribute holds.
+`Compiler::treeHoldsRef()` finds those types once, in `refTrees`, adding
+each def or token whose attributes or production children reach one until
+no more do; `any` counts once any type does. The error is
 `cannot take L out of C, a context object`, or
 `cannot take what find gives out of C, a context object`.
 
@@ -95,6 +103,12 @@ in `evaluateCall()`, checked in `evaluateArgs()`). A list, map, parser,
 stream, input or non-context struct must be a `new` term, `nil`, or a name
 read through the same variable:
 `only a new object, nil or what C holds can go into C as it is set up`.
+
+A tree that `treeHoldsRef()` counts can also be a tree that a `cons`, a
+`parse`, `make_token` or `make_tree` makes. While that term is compiled,
+`setupTreeVar` names the variable, and `checkContextValue()` refuses, with
+the same error, any such tree in it that isn't read through the variable,
+so the new tree is made of nothing that is held elsewhere.
 
 ## Choices
 
