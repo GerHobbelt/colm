@@ -245,6 +245,10 @@ EXTRA_DIST = \
 	list3.lm \
 	list4.lm \
 	listhead1.lm \
+	listhead2.lm \
+	listhead3.lm \
+	listhead4.lm \
+	listhead5.lm \
 	listmsg1.lm \
 	listpop1.lm \
 	listpop2.lm \
@@ -325,6 +329,9 @@ EXTRA_DIST = \
 	nilmap1.lm \
 	nilmsg1.lm \
 	nilparser1.lm \
+	nilset1.lm \
+	nilset2.lm \
+	nilset3.lm \
 	nilstr1.lm \
 	nilstream1.lm \
 	nilstrmsg1.lm \
@@ -349,6 +356,9 @@ EXTRA_DIST = \
 	outfile2.lm \
 	outfile3.lm \
 	parse1.lm \
+	parse2.lm \
+	parse3.lm \
+	parse4.lm \
 	parsermem1.lm \
 	parsermem2.lm \
 	parsermem3.lm \
@@ -410,6 +420,12 @@ EXTRA_DIST = \
 	ref1.lm \
 	ref2.lm \
 	ref3.lm \
+	ref4.lm \
+	ref5.lm \
+	ref6.lm \
+	ref7.lm \
+	ref8.lm \
+	ref9.lm \
 	refcond1.lm \
 	regignbt1.lm \
 	regignbt2.lm \
@@ -431,6 +447,8 @@ EXTRA_DIST = \
 	return5.lm \
 	return6.lm \
 	return7.lm \
+	return8.lm \
+	return9.lm \
 	rhsref1.lm \
 	rhsref2.lm \
 	rubyhere.lm \
