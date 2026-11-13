@@ -2799,6 +2799,8 @@ UniqueType *LangExpr::evaluate( Compiler *pd, CodeVect &code ) const
 				}
 				case '$': {
 					UniqueType *ut = right->evaluate( pd, code );
+					if ( !ut->treeValue() && !ut->scalar() && ut->typeId != TYPE_NIL )
+						error(loc) << "$ needs a tree, an int or a bool" << endp;
 
 					if ( ut->typeId == TYPE_INT || ut->typeId == TYPE_BOOL )
 						code.append( IN_INT_TO_STR );
@@ -2809,6 +2811,8 @@ UniqueType *LangExpr::evaluate( Compiler *pd, CodeVect &code ) const
 				}
 				case 'S': {
 					UniqueType *ut = right->evaluate( pd, code );
+					if ( !ut->treeValue() && !ut->scalar() && ut->typeId != TYPE_NIL )
+						error(loc) << "$$ needs a tree, an int or a bool" << endp;
 
 					if ( ut->typeId == TYPE_INT || ut->typeId == TYPE_BOOL )
 						code.append( IN_INT_TO_STR );
@@ -2818,6 +2822,8 @@ UniqueType *LangExpr::evaluate( Compiler *pd, CodeVect &code ) const
 				}
 				case '%': {
 					UniqueType *ut = right->evaluate( pd, code );
+					if ( !ut->treeValue() && !ut->scalar() && ut->typeId != TYPE_NIL )
+						error(loc) << "% needs a tree, an int or a bool" << endp;
 					if ( ut->typeId == TYPE_INT || ut->typeId == TYPE_BOOL )
 						code.append( IN_INT_TO_STR );
 					else 
@@ -2826,6 +2832,8 @@ UniqueType *LangExpr::evaluate( Compiler *pd, CodeVect &code ) const
 				}
 				case '^': {
 					UniqueType *rt = right->evaluate( pd, code );
+					if ( !rt->treeValue() )
+						error(loc) << "^ needs a tree" << endp;
 					code.append( IN_TREE_TRIM );
 					return rt;
 				}
@@ -3139,6 +3147,27 @@ void LangStmt::compileForIter( Compiler *pd, CodeVect &code ) const
 	ObjectField **paramRefs = iterCall->langTerm->varRef->evaluateArgs(
 			pd, code, lookup, iterCall->langTerm->args );
 	pd->ctxValueInPlace = false;
+
+	/* A tree iterator walks a tree. Its parameter is a ref<any>, which takes
+	 * any argument, so the argument is checked here. A loop that names no
+	 * iterator over something other than a list or a map gets the tree
+	 * iterator too. */
+	if ( iterImpl->type == IterImpl::Tree || iterImpl->type == IterImpl::WithIgnore ||
+			iterImpl->type == IterImpl::Child || iterImpl->type == IterImpl::RevChild ||
+			iterImpl->type == IterImpl::Repeat || iterImpl->type == IterImpl::RevRepeat )
+	{
+		LangVarRef *iterRef = iterCall->langTerm->varRef;
+		CodeVect unused;
+		UniqueType *argUT =
+				iterCall->langTerm->args->data[0]->expr->evaluate( pd, unused );
+		if ( !argUT->treeValue() ) {
+			if ( iterCall->wasExpr ) {
+				error(iterRef->loc) << "can only loop over a tree, "
+						"a list or a map" << endp;
+			}
+			error(iterRef->loc) << iterRef->name << " takes a tree" << endp;
+		}
+	}
 
 	/* A loop over a list or a map. Its iterator walks one kind, and gives the
 	 * values or the keys as they are stored. So the argument must be of that

@@ -913,6 +913,13 @@ void Compiler::resolveReductionActions()
 		for ( ReduceNonTermList::Iter rni = (*r)->reduceNonTerms; rni.lte(); rni++ ) {
 			rni->nonTerm->resolveType( this );
 
+			/* A value is the C++ value each tree of the type has. A type that
+			 * isn't a tree has no lang el to name the value by. */
+			if ( !rni->nonTerm->uniqueType->tree() ) {
+				error( rni->loc ) << "only a tree type can have a "
+						"reduction value" << endp;
+			}
+
 			/* The members of a value aren't in a production, so they can't
 			 * refer to one. */
 			for ( ReduceTextItemList::Iter i = rni->itemList; i.lte(); i++ ) {
@@ -924,8 +931,44 @@ void Compiler::resolveReductionActions()
 			}
 		}
 
-		for ( ReduceActionList::Iter rai = (*r)->reduceActions; rai.lte(); rai++ )
+		for ( ReduceActionList::Iter rai = (*r)->reduceActions; rai.lte(); rai++ ) {
 			rai->nonTerm->resolveType( this );
+
+			/* An action is for a production, which only a def has. */
+			if ( !rai->nonTerm->uniqueType->tree() ) {
+				error( rai->loc ) << "only a tree type can have a "
+						"reduction action" << endp;
+			}
+		}
+	}
+}
+
+/* What a C++ host takes from an export: a tree global, and a function that
+ * takes strs, which the host passes as const char *, and returns a tree. */
+void Compiler::checkExports()
+{
+	for ( FieldList::Iter of = globalObjectDef->fieldList; of.lte(); of++ ) {
+		ObjectField *field = of->value;
+		if ( field->isExport && !field->typeRef->resolveType( this )->tree() )
+			error( field->loc ) << "only a tree type can be exported" << endp;
+	}
+
+	for ( FunctionList::Iter func = functionList; func.lte(); func++ ) {
+		if ( !func->exprt )
+			continue;
+
+		/* A void or int type ref has no location; the function's name has. */
+		if ( !func->typeRef->uniqueType->tree() ) {
+			error( func->loc ) << "an exported function must "
+					"return a tree type" << endp;
+		}
+
+		for ( ParameterList::Iter param = *func->paramList; param.lte(); param++ ) {
+			if ( param->typeRef->uniqueType != uniqueTypeStr ) {
+				error( param->loc ) << "a parameter of an exported "
+						"function must be a str" << endp;
+			}
+		}
 	}
 }
 
@@ -1009,6 +1052,8 @@ void Compiler::resolvePass()
 	resolvePrecedence();
 
 	resolveParseTree();
+
+	checkExports();
 
 	UniqueType *argvUT = argvTypeRef->resolveType( this );
 	argvElSel = argvUT->generic->elUt->structEl;

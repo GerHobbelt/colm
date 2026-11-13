@@ -152,6 +152,10 @@ EXTRA_DIST = \
 	exit22.lm \
 	export1.lm \
 	export2.lm \
+	export3.lm \
+	export4.lm \
+	export5.lm \
+	export6.lm \
 	exportnil1.lm \
 	ext1.lm \
 	factor1.lm \
@@ -185,6 +189,11 @@ EXTRA_DIST = \
 	forvar14.lm \
 	forvar15.lm \
 	forvar16.lm \
+	forvar17.lm \
+	forvar18.lm \
+	forvar19.lm \
+	forvar20.lm \
+	forvar21.lm \
 	func1.lm \
 	func2.lm \
 	func3.lm \
@@ -369,6 +378,11 @@ EXTRA_DIST = \
 	preeof1.lm \
 	preeof2.lm \
 	preeof3.lm \
+	prefixop1.lm \
+	prefixop2.lm \
+	prefixop3.lm \
+	prefixop4.lm \
+	prefixop5.lm \
 	print1.lm \
 	prints.lm \
 	pull1.lm \
@@ -417,6 +431,9 @@ EXTRA_DIST = \
 	reducevalue5.lm \
 	reducevalue6.lm \
 	reducevalue7.lm \
+	reducevalue8.lm \
+	reducevalue9.lm \
+	reducevalue10.lm \
 	ref1.lm \
 	ref2.lm \
 	ref3.lm \
@@ -560,7 +577,12 @@ EXTRA_DIST = \
 	redef2.lm \
 	redef3.lm \
 	redef4.lm \
-	redef5.lm
+	redef5.lm \
+	redef6.lm \
+	redef7.lm \
+	redef8.lm \
+	redef9.lm \
+	redef10.lm
 
 # Out of tree the harness links the case files into the build directory, as
 # the cases open their inputs and includes relative to it.
