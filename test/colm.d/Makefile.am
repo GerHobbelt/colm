@@ -264,6 +264,7 @@ EXTRA_DIST = \
 	locname1.lm \
 	logical1.lm \
 	lookup1.lm \
+	loopnil1.lm \
 	loopvar1.lm \
 	loopvar2.lm \
 	loopvar3.lm \
@@ -443,8 +444,17 @@ EXTRA_DIST = \
 	ref8.lm \
 	ref9.lm \
 	ref10.lm \
+	refabsent1.lm \
 	refargs1.lm \
 	refcond1.lm \
+	refnil1.lm \
+	refnilchild1.lm \
+	refnilchild2.lm \
+	refsplit1.lm \
+	refstr1.lm \
+	reftype1.lm \
+	reftype2.lm \
+	reftype3.lm \
 	regignbt1.lm \
 	regignbt2.lm \
 	reject1.lm \
