@@ -264,6 +264,12 @@ EXTRA_DIST = \
 	locname1.lm \
 	logical1.lm \
 	lookup1.lm \
+	loopcopy1.lm \
+	loopcopy2.lm \
+	loopcopy3.lm \
+	loopcopy4.lm \
+	loopcopy5.lm \
+	loopcopy6.lm \
 	loopnil1.lm \
 	loopvar1.lm \
 	loopvar2.lm \
@@ -348,6 +354,7 @@ EXTRA_DIST = \
 	noctx3.lm \
 	noctx4.lm \
 	noctx5.lm \
+	nsref1.lm \
 	ntignbt1.lm \
 	ntignbt2.lm \
 	ntignbt3.lm \
@@ -447,6 +454,20 @@ EXTRA_DIST = \
 	refabsent1.lm \
 	refargs1.lm \
 	refcond1.lm \
+	refcopy1.lm \
+	refcopy2.lm \
+	refcopy3.lm \
+	refcopy4.lm \
+	refcopy5.lm \
+	refcopy6.lm \
+	refcopy7.lm \
+	refcopy8.lm \
+	refcopy9.lm \
+	refcopy10.lm \
+	refcopy11.lm \
+	refcopy12.lm \
+	refcopy13.lm \
+	refcopy14.lm \
 	refnil1.lm \
 	refnilchild1.lm \
 	refnilchild2.lm \
@@ -541,6 +562,9 @@ EXTRA_DIST = \
 	uiter11.lm \
 	uiter12.lm \
 	uiter13.lm \
+	uiterarg1.lm \
+	uiterarg2.lm \
+	uiterarg3.lm \
 	undoctx1.lm \
 	undoctx2.lm \
 	undoctx3.lm \
