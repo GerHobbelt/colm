@@ -296,6 +296,12 @@ EXTRA_DIST = \
 	locname1.lm \
 	logical1.lm \
 	lookup1.lm \
+	loopchg1.lm \
+	loopchg2.lm \
+	loopchg3.lm \
+	loopchg4.lm \
+	loopchg5.lm \
+	loopchg6.lm \
 	loopcopy1.lm \
 	loopcopy2.lm \
 	loopcopy3.lm \
@@ -502,6 +508,9 @@ EXTRA_DIST = \
 	refcopy12.lm \
 	refcopy13.lm \
 	refcopy14.lm \
+	refcopy15.lm \
+	refcopy16.lm \
+	refcopy17.lm \
 	refnil1.lm \
 	refnilchild1.lm \
 	refnilchild2.lm \
@@ -566,6 +575,7 @@ EXTRA_DIST = \
 	structnil2.lm \
 	structsplit1.lm \
 	structsplit2.lm \
+	structsplit3.lm \
 	superid.lm \
 	switch1.lm \
 	switch2.lm \

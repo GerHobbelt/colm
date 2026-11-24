@@ -42,9 +42,10 @@ loads, then the set back to the old value. When the parse commits, the
 
 A load for writing splits the tree it loads: a tree that something else
 shares (`refs` above 1) is copied, and the copy stored back where the tree
-was (`split_tree()`). What shared the tree keeps it as it was. A write into
-a tree that wasn't split fails `colm_tree_set_field()`'s assertion that the
-tree isn't shared.
+was (`split_tree()`). What shared the tree keeps it as it was. Without the
+split, an attribute's set fails `colm_tree_set_field()`'s assertion that
+the tree isn't shared, and a child's or a token's data's set changes the
+tree for everything that shares it.
 
 ## Roots
 
@@ -132,7 +133,7 @@ child of one, walks a copy that can't be written ([#711]).
 | An attribute or child of one of those, with no pointer on the way | the attribute or child: `IN_REF_FROM_QUAL_REF` or `IN_RHS_REF_FROM_QUAL_REF`, after `loadQualificationRefs()` |
 | A child named on its own in a case | the same, once `qualifyProdRef()` puts the switch's variable in front |
 | A global, a struct's field, a context's variable, an attribute or child of one, anything through a pointer | a copy the function may only read, which `checkRefCopies()` checks ([#711]) |
-| A token's `data` or `file`, `match_text` | the slot at the field's offset, which is the token's first attribute, or for `match_text` a slot of the token action's frame: the function reads and writes the wrong value, and a loop over one, or a yield of one, reaches it too. Not filed |
+| A token's `data` or `file`, `match_text` | the same kind of copy: `canTakeRef()` refuses a built-in field, so a loop over one walks a copy too, and yielding one is refused |
 | A literal or another expression | a copy the function may change |
 
 ## Refused at compile time
