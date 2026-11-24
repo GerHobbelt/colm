@@ -626,6 +626,16 @@ static tree_t *get_local_split( program_t *prg, execution_t *exec, long field )
 	return split;
 }
 
+/* Gives the tree in a struct's field, or a global, ready to write: copied
+ * first if it is shared, as get_local_split does for a local. */
+static tree_t *get_struct_split( program_t *prg, struct_t *obj, long field )
+{
+	tree_t *val = colm_struct_get_field( obj, tree_t*, field );
+	tree_t *split = split_tree( prg, val );
+	colm_struct_set_field( obj, tree_t*, field, split );
+	return split;
+}
+
 /* Reads the child table that follows a RHS_VAL instruction: a count, then a
  * production number and a child position for each production that has the
  * child. Gives the child's position in the production of obj, or -1 if that
@@ -688,60 +698,133 @@ static int ref_names_child( program_t *prg, const ref_t *ref )
 	return 1;
 }
 
-static void downref_local_trees( program_t *prg, tree_t **sp,
-		execution_t *exec, struct local_info *locals, long locals_len )
+/* Releases the values a frame holds in its locals and arguments. Every way
+ * of leaving a frame does this, once the frame's loops are ended: the end of
+ * a loop, or the unwind code a return or an exit runs, ends its iterator. */
+static void release_locals( program_t *prg, tree_t **sp, tree_t **frame,
+		struct frame_info *fi )
 {
+	tree_t **call_args = (tree_t**)frame[FR_CA];
 	long i;
-	for ( i = locals_len-1; i >= 0; i-- ) {
-		if ( locals[i].type == LI_Tree ) {
-			debug( prg, REALM_BYTECODE, "local tree downref: %ld\n",
-					(long)locals[i].offset );
-
-			tree_t *tree = (tree_t*) vm_get_local( exec, (long)locals[i].offset );
+	for ( i = fi->locals_len-1; i >= 0; i-- ) {
+		if ( fi->locals[i].type == LI_Tree ) {
+			long o = fi->locals[i].offset;
+			debug( prg, REALM_BYTECODE, "local tree downref: %ld\n", o );
+			tree_t *tree = o >= FR_AA ? call_args[o - FR_AA] : frame[o];
 			colm_tree_downref( prg, sp, tree );
 		}
 	}
 }
 
-static void downref_locals( program_t *prg, tree_t ***psp,
-		execution_t *exec, struct local_info *locals, long locals_len )
+/* Moves past the unwind code at instr: its length, then the code. */
+static code_t *skip_unwind( code_t *instr )
 {
-	long i;
-	for ( i = locals_len-1; i >= 0; i-- ) {
-		switch ( locals[i].type ) {
-			case LI_Tree: {
-				debug( prg, REALM_BYTECODE, "local tree downref: %ld\n",
-						(long)locals[i].offset );
-				tree_t *tree = (tree_t*) vm_get_local( exec, (long)locals[i].offset );
-				colm_tree_downref( prg, *psp, tree );
-				break;
-			}
-			case LI_Iter: {
-				debug( prg, REALM_BYTECODE, "local iter downref: %ld\n",
-						(long)locals[i].offset );
-				tree_iter_t *iter = (tree_iter_t*) vm_get_plocal( exec, (long)locals[i].offset );
-				colm_tree_iter_destroy( prg, psp, iter );
-				break;
-			}
-			case LI_RevIter: {
-				debug( prg, REALM_BYTECODE, "local rev iter downref: %ld\n",
-						(long)locals[i].offset );
-				rev_tree_iter_t *riter = (rev_tree_iter_t*) vm_get_plocal( exec,
-						(long)locals[i].offset );
-				colm_rev_tree_iter_destroy( prg, psp, riter );
-				break;
-			}
-			case LI_UserIter: {
-				debug( prg, REALM_BYTECODE, "local user iter downref: %ld\n",
-						(long)locals[i].offset );
-				user_iter_t *uiter = (user_iter_t*) vm_get_local( exec, locals[i].offset );
-				colm_uiter_unwind( prg, psp, uiter );
-				break;
-			}
-		}
-	}
+	short unwind_len;
+	read_half( unwind_len );
+	if ( unwind_len > 0 )
+		instr += unwind_len;
+	return instr;
 }
 
+/* Pops a call frame, once its values are released, as IN_RET does, and the
+ * arguments IN_PREP_ARGS pushed for the call. Gives the instruction after
+ * the call, which is the call's unwind code. */
+static code_t *pop_call_frame( program_t *prg, execution_t *exec, tree_t ***psp,
+		struct frame_info *fi )
+{
+	tree_t **sp = *psp;
+
+	vm_popn( fi->frame_size );
+
+	exec->frame_id = vm_pop_type(long);
+	exec->frame_ptr = vm_pop_type(tree_t**);
+	code_t *instr = vm_pop_type(code_t*);
+
+	tree_t *ret_val = vm_pop_tree();
+	vm_pop_value();
+
+	/* The IN_PREP_ARGS stack data. */
+	vm_popn( fi->arg_size );
+	vm_pop_value();
+
+	if ( fi->ret_tree )
+		colm_tree_downref( prg, sp, ret_val );
+
+	*psp = sp;
+	return instr;
+}
+
+/* Ends a user iterator that is suspended at a yield. From there, it runs the
+ * unwind code of each frame, which ends the frame's loops, then releases the
+ * frame's values and pops it, up to the iterator's own frame. Then it
+ * releases that frame's values, and pops it and the iterator.
+ *
+ * A call inside an expression has words of the expression under it, and no
+ * unwind code. The walk stops there, and the rest is popped with the
+ * iterator. What the loops there hold is lost, and so are the values of the
+ * frames above the iterator's own, from the one with the call down. The
+ * iterator's own frame is released all the same. */
+static void uiter_teardown( program_t *prg, execution_t *exec, tree_t ***psp,
+		user_iter_t *uiter )
+{
+	if ( uiter == 0 || (int)uiter->type == 0 )
+		return;
+
+	tree_t **sp = *psp;
+
+	/* We should always be coming from a yield. The current stack size will be
+	 * nonzero and the stack size in the iterator will be correct. */
+	assert( uiter->yield_size == (vm_ssize() - uiter->root_size) );
+
+	/* The unwind code runs in the iterator's frames. */
+	tree_t **frame_ptr = exec->frame_ptr;
+	tree_t **iframe_ptr = exec->iframe_ptr;
+	long frame_id = exec->frame_id;
+	tree_t **call_args = exec->call_args;
+
+	tree_t **iframe = &uiter->stack_root[-IFR_AA];
+	code_t *instr = uiter->resume;
+	exec->frame_ptr = uiter->frame;
+	exec->iframe_ptr = iframe;
+
+	/* Suspended in a function the iterator called: IN_YIELD kept its frame
+	 * id on the top of the stack. */
+	if ( exec->frame_ptr != iframe )
+		exec->frame_id = vm_pop_type( long );
+
+	while ( true ) {
+		short unwind_len;
+		read_half( unwind_len );
+		if ( unwind_len < 0 )
+			break;
+
+		if ( unwind_len > 0 )
+			sp = colm_execute_code( prg, exec, sp, instr );
+
+		if ( exec->frame_ptr == iframe )
+			break;
+
+		struct frame_info *fi = &prg->rtd->frame_info[exec->frame_id];
+		release_locals( prg, sp, exec->frame_ptr, fi );
+		instr = pop_call_frame( prg, exec, &sp, fi );
+	}
+
+	/* The iterator's own frame, the one IN_UITER_CREATE pushed after the
+	 * iterator. Wherever the walk stopped, nothing under that point is
+	 * popped yet, so the frame is whole. */
+	release_locals( prg, sp, iframe, &prg->rtd->frame_info[uiter->frame_id] );
+
+	vm_popn( vm_ssize() - uiter->root_size );
+	vm_popn( sizeof(user_iter_t) / sizeof(word_t) );
+	uiter->type = 0;
+
+	exec->frame_ptr = frame_ptr;
+	exec->iframe_ptr = iframe_ptr;
+	exec->frame_id = frame_id;
+	exec->call_args = call_args;
+
+	*psp = sp;
+}
 
 static tree_t *construct_arg0( program_t *prg, int argc, const char **argv, const int *argl )
 {
@@ -910,7 +993,7 @@ void colm_execute( program_t *prg, execution_t *exec, code_t *code )
 	/* Execution loop. */
 	sp = colm_execute_code( prg, exec, sp, code );
 
-	downref_locals( prg, &sp, exec, fi->locals, fi->locals_len );
+	release_locals( prg, sp, exec->frame_ptr, fi );
 	vm_popn( fi->frame_size );
 
 	vm_pop_ignore();
@@ -1409,7 +1492,8 @@ again:
 
 			assert( uiter->yield_size == (vm_ssize() - uiter->root_size) );
 
-			/* Fix the return instruction pointer. */
+			/* Fix the return instruction pointer: the unwind code after
+			 * this instruction, which an exit in the iterator runs. */
 			uiter->stack_root[-IFR_AA + IFR_RIN] = (SW)instr;
 
 			instr = uiter->resume;
@@ -1420,6 +1504,9 @@ again:
 			 * id, which IN_YIELD kept on the stack. */
 			if ( exec->frame_ptr != exec->iframe_ptr )
 				exec->frame_id = vm_pop_type( long );
+
+			/* The iterator goes on after the unwind code of its yield. */
+			instr = skip_unwind( instr );
 			break;
 		}
 		case IN_UITER_GET_CUR_R: {
@@ -1758,6 +1845,34 @@ again:
 			colm_tree_set_field( prg, obj, field, pointer );
 			break;
 		}
+		case IN_SET_FIELD_VAL_WV: {
+			short field;
+			read_half( field );
+
+			debug( prg, REALM_BYTECODE, "IN_SET_FIELD_VAL_WV %d\n", field );
+
+			tree_t *obj = vm_pop_tree();
+			value_t value = vm_pop_value();
+			if ( obj == 0 )
+				runtime_error( prg, "setting an attribute of a nil tree" );
+			colm_tree_downref( prg, sp, obj );
+
+			/* Make it into a pointer, as IN_SET_FIELD_VAL_WC does. Save the
+			 * old pointer, then set the field. */
+			tree_t *pointer = colm_construct_pointer( prg, value );
+			colm_tree_upref( prg, pointer );
+
+			tree_t *prev = colm_tree_get_field( obj, field );
+			colm_tree_set_field( prg, obj, field, pointer );
+
+			/* The old value is a pointer tree too, so the reverse is the one
+			 * a tree attribute's set has. */
+			rcode_code( exec, IN_SET_FIELD_TREE_BKT );
+			rcode_half( exec, field );
+			rcode_word( exec, (word_t)prev );
+			rcode_unit_term( exec );
+			break;
+		}
 		case IN_VAL_TO_POINTER: {
 			debug( prg, REALM_BYTECODE, "IN_VAL_TO_POINTER\n" );
 
@@ -1814,13 +1929,12 @@ again:
 
 			debug( prg, REALM_BYTECODE, "IN_GET_STRUCT_WC %d\n", field );
 
-			tree_t *obj = vm_pop_tree();
+			struct_t *obj = vm_pop_struct();
 			if ( obj == 0 )
 				runtime_error( prg, "reading a field of a nil struct" );
-			tree_t *val = colm_struct_get_field( obj, tree_t*, field );
-			colm_tree_upref( prg, val );
-			vm_push_tree( val );
-
+			tree_t *split = get_struct_split( prg, obj, field );
+			colm_tree_upref( prg, split );
+			vm_push_tree( split );
 			break;
 		}
 		case IN_GET_STRUCT_WV: {
@@ -1829,12 +1943,12 @@ again:
 
 			debug( prg, REALM_BYTECODE, "IN_GET_STRUCT_WV\n" );
 
-			tree_t *obj = vm_pop_tree();
+			struct_t *obj = vm_pop_struct();
 			if ( obj == 0 )
 				runtime_error( prg, "reading a field of a nil struct" );
-			tree_t *val = colm_struct_get_field( obj, tree_t*, field );
-			colm_tree_upref( prg, val );
-			vm_push_tree( val );
+			tree_t *split = get_struct_split( prg, obj, field );
+			colm_tree_upref( prg, split );
+			vm_push_tree( split );
 
 			/* Set up the reverse instruction. */
 			rcode_code( exec, IN_GET_STRUCT_BKT );
@@ -1847,11 +1961,12 @@ again:
 
 			debug( prg, REALM_BYTECODE, "IN_GET_STRUCT_BKT %hd\n", field );
 
-			/* The object is a struct, as in IN_GET_STRUCT_WV. */
-			tree_t *obj = vm_pop_tree();
-			tree_t *val = colm_struct_get_field( obj, tree_t*, field );
-			colm_tree_upref( prg, val );
-			vm_push_tree( val );
+			/* The object is a struct, as in IN_GET_STRUCT_WV. The tree is
+			 * split again, as IN_GET_FIELD_TREE_BKT splits an attribute. */
+			struct_t *obj = vm_pop_struct();
+			tree_t *split = get_struct_split( prg, obj, field );
+			colm_tree_upref( prg, split );
+			vm_push_tree( split );
 			break;
 		}
 		case IN_SET_STRUCT_WC: {
@@ -3272,7 +3387,7 @@ again:
 
 			if ( exec->frame_id >= 0 ) {
 				struct frame_info *fi = &prg->rtd->frame_info[exec->frame_id];
-				downref_local_trees( prg, sp, exec, fi->locals, fi->locals_len );
+				release_locals( prg, sp, exec->frame_ptr, fi );
 				debug( prg, REALM_BYTECODE, "RET: %d\n", fi->frame_size );
 
 				vm_popn( fi->frame_size );
@@ -4018,7 +4133,11 @@ again:
 
 			struct_t *el = colm_list_get( prg, list, gen_id, field );
 
+			/* The value pushed is a reference of its own, when it is a tree,
+			 * as the value a pop gives is. */
 			value_t val = colm_struct_get_field( el, value_t, 0 );
+			if ( list->generic_info->value_type == TYPE_TREE )
+				colm_tree_upref( prg, (tree_t*) val );
 			vm_push_value( val );
 			break;
 		}
@@ -4211,18 +4330,23 @@ again:
 				uiter->ref.kid = kid;
 				uiter->ref.next = next;
 				uiter->yield_size = vm_ssize() - uiter->root_size;
-				uiter->resume = instr;
+				uiter->resume = instr;  /* At the yield's unwind code. */
 				uiter->frame = exec->frame_ptr;
 
-				/* Restore the instruction and frame pointer. */
+				/* Restore the instruction and frame pointer. The loop goes on
+				 * after the unwind code of its advance. */
 				instr = (code_t*) vm_local_iframe(IFR_RIN);
 				exec->frame_ptr = (tree_t**) vm_local_iframe(IFR_RFR);
 				exec->iframe_ptr = (tree_t**) vm_local_iframe(IFR_RIF);
+				instr = skip_unwind( instr );
 
 				/* Return the yield result on the top of the stack. */
 				tree_t *result = uiter->ref.kid != 0 ? prg->true_val : prg->false_val;
 				//colm_tree_upref( prg, result );
 				vm_push_tree( result );
+			}
+			else {
+				instr = skip_unwind( instr );
 			}
 			break;
 		}
@@ -4298,38 +4422,26 @@ again:
 			uiter_init( prg, sp, uiter, fi, false );
 			break;
 		}
-		case IN_UITER_DESTROY: {
-			short field;
-			read_half( field );
-
-			debug( prg, REALM_BYTECODE, "IN_UITER_DESTROY %hd\n", field );
-
-			/* The loop ended, or a break left it. colm_uiter_destroy pops
-			 * the iterator off the stack, so clear its local, which
-			 * downref_locals would otherwise unwind again. */
-			user_iter_t *uiter = (user_iter_t*) vm_get_local(exec, field);
-			colm_uiter_destroy( prg, &sp, uiter );
-			vm_set_local( exec, field, 0 );
-			break;
-		}
-
+		case IN_UITER_DESTROY:
 		case IN_UITER_UNWIND: {
 			short field;
 			read_half( field );
 
-			debug( prg, REALM_BYTECODE, "IN_UITER_UNWIND %hd\n", field );
+			debug( prg, REALM_BYTECODE, "IN_UITER_DESTROY/IN_UITER_UNWIND %hd\n", field );
 
-			/* A return or an exit left the loop. Clear the local, as
-			 * IN_UITER_DESTROY does. */
+			/* The loop ended, or a break, a return or an exit left it. The
+			 * loop's code pops the iterator's arguments after this.
+			 * uiter_teardown pops the iterator off the stack, so clear its
+			 * local. */
 			user_iter_t *uiter = (user_iter_t*) vm_get_local(exec, field);
-			colm_uiter_unwind( prg, &sp, uiter );
+			uiter_teardown( prg, exec, &sp, uiter );
 			vm_set_local( exec, field, 0 );
 			break;
 		}
 
 		case IN_RET: {
 			struct frame_info *fi = &prg->rtd->frame_info[exec->frame_id];
-			downref_local_trees( prg, sp, exec, fi->locals, fi->locals_len );
+			release_locals( prg, sp, exec->frame_ptr, fi );
 			vm_popn( fi->frame_size );
 
 			exec->frame_id = vm_pop_type(long);
@@ -5194,10 +5306,30 @@ again:
 					if ( unwind_len < 0 )
 						exit_now( prg );
 
-					/* We stop on the root, leaving the psuedo-call setup on the
-					 * stack. Note we exclude the local data. */
-					if ( exec->frame_id == prg->rtd->root_frame_id )
+					/* In a user iterator's own code. Leave the iterator
+					 * suspended here, as at a yield, and go on in the frame
+					 * of the loop over it, whose unwind code ends it. */
+					if ( exec->iframe_ptr != 0 && exec->frame_ptr == exec->iframe_ptr ) {
+						user_iter_t *uiter = (user_iter_t*) vm_plocal_iframe( IFR_AA );
+						uiter->yield_size = vm_ssize() - uiter->root_size;
+						uiter->resume = instr - SIZEOF_HALF;
+						uiter->frame = exec->frame_ptr;
+
+						instr = (code_t*) vm_local_iframe(IFR_RIN);
+						exec->frame_ptr = (tree_t**) vm_local_iframe(IFR_RFR);
+						exec->iframe_ptr = (tree_t**) vm_local_iframe(IFR_RIF);
+
+						read_half( unwind_len );
+						continue;
+					}
+
+					/* The root: end its loops, then stop, leaving the
+					 * pseudo-call setup and the locals to colm_execute. */
+					if ( exec->frame_id == prg->rtd->root_frame_id ) {
+						if ( unwind_len > 0 )
+							sp = colm_execute_code( prg, exec, sp, instr );
 						break;
+					}
 
 					struct frame_info *fi = &prg->rtd->frame_info[exec->frame_id];
 
@@ -5222,10 +5354,11 @@ again:
 						exec->rcode_unit_len = 0;
 					}
 
-					downref_locals( prg, &sp, exec, fi->locals, fi->locals_len );
-					vm_popn( fi->frame_size );
+					release_locals( prg, sp, exec->frame_ptr, fi );
 
 					if ( action ) {
+						vm_popn( fi->frame_size );
+
 						/* Back to the IN_PARSE_FRAG_W that called the
 						 * action, which left the parser on the stack. */
 						instr = pcr_return( prg, exec, &sp );
@@ -5243,22 +5376,7 @@ again:
 						instr += SIZEOF_CODE;
 					}
 					else {
-						/* Call layout. */
-						exec->frame_id = vm_pop_type(long);
-						exec->frame_ptr = vm_pop_type(tree_t**);
-						instr = vm_pop_type(code_t*);
-
-						tree_t *ret_val = vm_pop_tree();
-						vm_pop_value();
-
-						/* The IN_PREP_ARGS stack data. */
-						vm_popn( fi->arg_size );
-						vm_pop_value();
-
-						if ( fi->ret_tree ) {
-							/* Problem here. */
-							colm_tree_downref( prg, sp, ret_val );
-						}
+						instr = pop_call_frame( prg, exec, &sp, fi );
 					}
 
 					read_half( unwind_len );

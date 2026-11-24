@@ -160,10 +160,7 @@ enum BuiltinMachine
 /* Must match the LI defines in pdarun.h. */
 enum LocalType
 {
-	LT_Tree = 1,
-	LT_Iter,
-	LT_RevIter,
-	LT_UserIter
+	LT_Tree = 1
 };
 
 struct LocalLoc
@@ -2774,7 +2771,9 @@ struct LangVarRef
 	bool isInbuiltObject() const;
 	bool isLocalRef() const;
 	bool isProdRef( Compiler *pd ) const;
+	const LangVarRef *caseVar( Compiler *pd ) const;
 	void qualifyProdRef( Compiler *pd );
+	bool isLocalRoot( Compiler *pd ) const;
 	bool isStructRef() const;
 	void loadQualification( Compiler *pd, CodeVect &code, NameScope *rootScope, 
 			int lastPtrInQual, bool forWriting, bool revert ) const;
@@ -3425,7 +3424,8 @@ struct LangStmt
 
 	void chooseDefaultIter( Compiler *pd, IterCall *iterCall ) const;
 	void compileWhile( Compiler *pd, CodeVect &code ) const;
-	void compileForIterBody( Compiler *pd, CodeVect &code, UniqueType *iterUT ) const;
+	void compileForIterBody( Compiler *pd, CodeVect &code,
+			UniqueType *iterUT, const CodeVect &under ) const;
 	void compileForIter( Compiler *pd, CodeVect &code ) const;
 	void compile( Compiler *pd, CodeVect &code ) const;
 

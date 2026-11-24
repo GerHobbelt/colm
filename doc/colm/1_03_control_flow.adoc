@@ -36,7 +36,8 @@ a loop variable `V`, colm reports `cannot find name V in object`.
 == break
 
 `break` leaves the innermost `while` or `for`. There is no `continue`: put
-the rest of the body in an `if`.
+the rest of the body in an `if`. A `break` outside a loop is a compile error,
+`break outside a loop`.
 
 == return
 
@@ -44,9 +45,10 @@ the rest of the body in an `if`.
 xref:1_04_functions.adoc#functions[the functions chapter] shows. `return` needs
 a value: a bare `return` is a parse error. In a `void` function the value must
 be `nil`, so `return nil` ends one early, or a call of a `void` function, as in
-`return g()`. Any other value is `return value wrong type`. A `return` in an
-iterator, a production action, a token action or a `preeof` block is a compile
-error.
+`return g()`. Any other value is `return value wrong type`. In the top-level
+code, `return` ends the top-level code: what follows it doesn't run. A
+`return` in an iterator, a production action, a token action or a `preeof`
+block is a compile error.
 
 This program prints the primes up to 40:
 

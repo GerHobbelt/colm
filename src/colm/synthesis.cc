@@ -718,7 +718,14 @@ bool LangVarRef::isGlobalRef( Compiler *pd ) const
 {
 	if ( isNspaceQual() )
 		return true;
-	return !isInbuiltObject() && !isLocalRef() && !isProdRef( pd ) && !isStructRef();
+
+	/* A child named on its own in a case starts where the switch's
+	 * variable does. */
+	const LangVarRef *var = caseVar( pd );
+	if ( var != 0 )
+		return var->isGlobalRef( pd );
+
+	return !isInbuiltObject() && !isLocalRef() && !isStructRef();
 }
 
 /* In revert code, a change to what a global holds, or a value taken out of
@@ -731,10 +738,16 @@ void LangVarRef::noteGlobalUse( Compiler *pd, GlobalUse::Kind kind,
 	if ( !pd->revertOn || pd->curBlock == 0 || !isGlobalRef( pd ) )
 		return;
 
+	/* A child named on its own in a case is a child of the global the
+	 * switch's variable starts at. */
+	const LangVarRef *root = this;
+	for ( const LangVarRef *var = caseVar( pd ); var != 0; var = var->caseVar( pd ) )
+		root = var;
+
 	GlobalUse use;
 	use.kind = kind;
 	use.loc = qual->length() > 0 ? qual->data[0].loc : loc;
-	use.global = qual->length() > 0 ? qual->data[0].data : name;
+	use.global = root->qual->length() > 0 ? root->qual->data[0].data : root->name;
 	use.what = what;
 	pd->curBlock->globalUses.append( use );
 }
@@ -3013,8 +3026,10 @@ void LangVarRef::assignValue( Compiler *pd, CodeVect &code,
 	if ( !castAssignment( pd, code, objUT, lookup.iterSearchUT, exprUT ) )
 		error(loc) << "type mismatch in assignment" << endp;
 	
-	/* Decide if we need to revert the assignment. */
-	bool revert = lookup.lastPtrInQual >= 0 || !isLocalRef();
+	/* Decide if we need to revert the assignment: as loadObj() loads the
+	 * object, which for a child named on its own in a case is through the
+	 * switch's variable. */
+	bool revert = lookup.lastPtrInQual >= 0 || !isLocalRoot( pd );
 
 	/* Load the object and generate the field setting code. */
 	loadObj( pd, code, lookup.lastPtrInQual, true );
@@ -3133,8 +3148,17 @@ static void compileLoopBody( Compiler *pd, CodeVect &code, StmtList *stmtList )
 }
 
 void LangStmt::compileForIterBody( Compiler *pd, 
-		CodeVect &code, UniqueType *iterUT ) const
+		CodeVect &code, UniqueType *iterUT, const CodeVect &under ) const
 {
+	/* Add the cleanup for the current loop: the iterator's unwind, then the
+	 * words under the iterator. */
+	int lcLen = pd->unwindCode.length();
+	CodeVect leave;
+	leave.append( objField->iterImpl->inUnwind );
+	leave.appendHalf( objField->offset );
+	leave.append( under );
+	pd->unwindCode.insert( 0, leave );
+
 	/* Remember the top of the loop. */
 	long top = code.length();
 
@@ -3142,22 +3166,21 @@ void LangStmt::compileForIterBody( Compiler *pd,
 	code.append( objField->iterImpl->inAdvance );
 	code.appendHalf( objField->offset );
 
+	/* A user iterator's own code runs at the advance. An exit in it comes
+	 * back to the loop, whose unwind code ends the iterator. */
+	if ( objField->iterImpl->type == IterImpl::User )
+		appendUnwindCode( pd, code );
+
 	/* Test: jump past the while block if false. Note that we don't have the
 	 * distance yet. */
 	long jumpFalse = code.length();
 	code.append( IN_JMP_FALSE_VAL );
 	code.appendHalf( 0 );
 
-	/*
-	 * Set up the loop cleanup code. 
-	 */
+	/* Compile the contents. Its breaks are its own. */
+	LongVect outerBreaks = pd->breakJumps;
+	pd->breakJumps.empty();
 
-	/* Add the cleanup for the current loop. */
-	int lcLen = pd->unwindCode.length();
-	pd->unwindCode.insertHalf( 0, objField->offset );
-	pd->unwindCode.insert( 0, objField->iterImpl->inUnwind );
-
-	/* Compile the contents. */
 	compileLoopBody( pd, code, stmtList );
 
 	pd->unwindCode.remove( 0, pd->unwindCode.length() - lcLen );
@@ -3176,13 +3199,12 @@ void LangStmt::compileForIterBody( Compiler *pd,
 		long distance = code.length() - *brk - 3;
 		code.setHalf( *brk+1, distance );
 	}
-	pd->breakJumps.empty();
+	pd->breakJumps = outerBreaks;
 
-	/* Destroy the iterator. */
+	/* Destroy the iterator, then pop the words under it. */
 	code.append( objField->iterImpl->inDestroy );
 	code.appendHalf( objField->offset );
-
-	/* Clean up any prepush args. */
+	code.append( under );
 }
 
 void LangStmt::compileForIter( Compiler *pd, CodeVect &code ) const
@@ -3381,19 +3403,22 @@ void LangStmt::compileForIter( Compiler *pd, CodeVect &code ) const
 	if ( iterImpl->useGenericId )
 		code.appendHalf( generic->id );
 
-	compileForIterBody( pd, code, iterUT );
-
-	iterCall->langTerm->varRef->popRefQuals( pd, code, lookup,
+	/* The words the loop leaves under its iterator: the refs of a ref
+	 * argument's qualification, and a user iterator's arguments. The end of
+	 * the loop pops them, and so does a return or an exit that leaves it. */
+	CodeVect under;
+	iterCall->langTerm->varRef->popRefQuals( pd, under, lookup,
 			iterCall->langTerm->args, false );
+	if ( func != 0 ) {
+		under.append( IN_CLEAR_ARGS );
+		under.appendHalf( func->paramListSize );
+		code.setHalf( asLoc, func->paramListSize );
+	}
+
+	compileForIterBody( pd, code, iterUT, under );
 
 	iterCall->langTerm->varRef->resetActiveRefs( pd, lookup, paramRefs );
 	delete[] paramRefs;
-
-	if ( func != 0 ) {
-		code.append( IN_CLEAR_ARGS );
-		code.appendHalf( func->paramListSize );
-		code.setHalf( asLoc, func->paramListSize );
-	}
 }
 
 /* The term an expression is, if it is one. */
@@ -3420,7 +3445,10 @@ void LangStmt::compileWhile( Compiler *pd, CodeVect &code ) const
 	code.append( jinstr );
 	code.appendHalf( 0 );
 
-	/* Compute the while block. */
+	/* Compute the while block. Its breaks are its own. */
+	LongVect outerBreaks = pd->breakJumps;
+	pd->breakJumps.empty();
+
 	compileLoopBody( pd, code, stmtList );
 
 	/* Jump back to the top to retest. */
@@ -3437,24 +3465,11 @@ void LangStmt::compileWhile( Compiler *pd, CodeVect &code ) const
 		long distance = code.length() - *brk - 3;
 		code.setHalf( *brk+1, distance );
 	}
-	pd->breakJumps.empty();
+	pd->breakJumps = outerBreaks;
 }
 
 void LangStmt::compile( Compiler *pd, CodeVect &code ) const
 {
-	CodeVect block;
-
-	StringMapEl *mapEl = 0;
-	if ( pd->literalStrings.insert( "unwind code\n", &mapEl ) )
-		mapEl->value = pd->literalStrings.length()-1;
-
-	block.append( IN_LOAD_STR );
-	block.appendWord( mapEl->value );
-
-	block.append( IN_POP_TREE );
-
-	pd->unwindCode.insert( 0, block );
-
 	switch ( type ) {
 		case ExprType: {
 			/* Evaluate the exrepssion, then pop it immediately. */
@@ -3628,6 +3643,10 @@ void LangStmt::compile( Compiler *pd, CodeVect &code ) const
 			break;
 		}
 		case BreakType: {
+			/* A break leaves the innermost loop of the code block. */
+			if ( pd->loopDepth == 0 )
+				error(loc) << "break outside a loop" << endp;
+
 			pd->breakJumps.append( code.length() );
 			code.append( IN_JMP );
 			code.appendHalf( 0 );
@@ -3685,6 +3704,20 @@ void LangStmt::compile( Compiler *pd, CodeVect &code ) const
 
 			code.append( IN_YIELD );
 
+			/* Leaving the loop the iterator yields to ends the iterator
+			 * from here, with this unwind code: the refs of the yield's
+			 * qualification, then the loops the yield is in. */
+			{
+				CodeVect quals;
+				if ( varRef->qual->length() > 0 ) {
+					quals.append( IN_POP_N_WORDS );
+					quals.appendHalf( (short)(varRef->qual->length()*2) );
+				}
+				pd->unwindCode.insert( 0, quals );
+				appendUnwindCode( pd, code );
+				pd->unwindCode.remove( 0, quals.length() );
+			}
+
 			if ( varRef->qual->length() > 0 ) {
 				code.append( IN_POP_N_WORDS );
 				code.appendHalf( (short)(varRef->qual->length()*2) );
@@ -3694,8 +3727,6 @@ void LangStmt::compile( Compiler *pd, CodeVect &code ) const
 			break;
 		}
 	}
-
-	pd->unwindCode.remove( 0, block.length() );
 
 	/* A statement that gave an object being set up to a new parser ends its
 	 * setup. */
@@ -3739,38 +3770,6 @@ void Compiler::findLocals( ObjectDef *localFrame, CodeBlock *block )
 			if ( ut->tree() ) {
 				int depth = el->scope->depth();
 				locals.append( LocalLoc( LT_Tree, depth, el->offset ) );
-			}
-		}
-
-		if ( el->useOffset() ) {
-			UniqueType *ut = el->typeRef->uniqueType;
-			if ( ut->typeId == TYPE_ITER ) {
-				int depth = el->scope->depth();
-				LocalType type = LT_Tree;
-				switch ( ut->iterDef->type ) {
-					case IterDef::Tree:
-					case IterDef::WithIgnore:
-					case IterDef::Child:
-					case IterDef::Repeat:
-					case IterDef::RevRepeat:
-						type = LT_Iter;
-						break;
-
-					case IterDef::RevListVal:
-					case IterDef::MapKey:
-						/* ? */
-						type = LT_Iter;
-						break;
-
-					case IterDef::RevChild:
-						type = LT_RevIter;
-						break;
-					case IterDef::User:
-						type = LT_UserIter;
-						break;
-				}
-
-				locals.append( LocalLoc( type, depth, (int)el->offset ) );
 			}
 		}
 	}
@@ -3978,6 +3977,13 @@ void Compiler::compileRootBlock( )
 
 	block->compile( this, code );
 
+	/* A return ends the top-level code. */
+	for ( LongVect::Iter rj = returnJumps; rj.lte(); rj++ ) {
+		long distance = code.length() - *rj - 3;
+		code.setHalf( *rj+1, distance );
+	}
+	returnJumps.empty();
+
 	code.append( IN_FN );
 	code.append( FN_STOP );
 
@@ -4019,7 +4025,7 @@ void ObjectField::initField()
 			//inGetValWC = IN_GET_FIELD_VAL_WC;
 			//inGetValWV;
 			inSetValWC = IN_SET_FIELD_VAL_WC;
-			//inSetValWV;
+			inSetValWV = IN_SET_FIELD_VAL_WV;
 			break;
 
 		case GenericElementType:
@@ -4237,14 +4243,19 @@ void Compiler::compileUserIter( Function *func, CodeVect &code )
 {
 	CodeBlock *block = func->codeBlock;
 
+	/* The iterator starts as if from a yield, with nothing to unwind. */
+	code.appendHalf( 0 );
+
 	/* Compile the block. */
 	block->compile( this, code );
 
 	/* Always yield a nil at the end. This causes iteration to stop. Yield pops
-	 * a ref, which is two words: the next pointer and the kid. */
+	 * a ref, which is two words: the next pointer and the kid. Its loops have
+	 * all ended, so it has nothing to unwind. */
 	code.append( IN_LOAD_NIL );
 	code.append( IN_LOAD_NIL );
 	code.append( IN_YIELD );
+	code.appendHalf( 0 );
 }
 
 void Compiler::compileUserIter( Function *func )

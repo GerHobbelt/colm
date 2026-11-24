@@ -11,6 +11,7 @@ EXTRA_DIST = \
 	actlong1.lm \
 	argv1.lm \
 	argv2.lm \
+	attrval1.lm \
 	backtrack1.lm \
 	backtrack2.lm \
 	backtrack3.lm \
@@ -18,6 +19,10 @@ EXTRA_DIST = \
 	balance2.lm \
 	balance3.lm \
 	binary1.lm \
+	break1.lm \
+	break2.lm \
+	break3.lm \
+	break4.lm \
 	broken/travs2.lm \
 	btcross1.lm \
 	btloc1.lm \
@@ -148,6 +153,7 @@ EXTRA_DIST = \
 	exit20.lm \
 	exit21.lm \
 	exit22.lm \
+	exit23.lm \
 	export1.lm \
 	export2.lm \
 	export3.lm \
@@ -214,6 +220,7 @@ EXTRA_DIST = \
 	globchg14.lm \
 	globchg15.lm \
 	globchg16.lm \
+	globchg17.lm \
 	globread1.lm \
 	globread2.lm \
 	globtake1.lm \
@@ -280,6 +287,7 @@ EXTRA_DIST = \
 	listhead3.lm \
 	listhead4.lm \
 	listhead5.lm \
+	listhead6.lm \
 	listmsg1.lm \
 	listpop1.lm \
 	listpop2.lm \
@@ -295,6 +303,7 @@ EXTRA_DIST = \
 	loopcopy5.lm \
 	loopcopy6.lm \
 	loopnil1.lm \
+	loopqual1.lm \
 	loopvar1.lm \
 	loopvar2.lm \
 	loopvar3.lm \
@@ -524,6 +533,8 @@ EXTRA_DIST = \
 	return8.lm \
 	return9.lm \
 	return10.lm \
+	return11.lm \
+	return12.lm \
 	rhsref1.lm \
 	rhsref2.lm \
 	rubyhere.lm \
@@ -553,9 +564,14 @@ EXTRA_DIST = \
 	structmsg1.lm \
 	structnil1.lm \
 	structnil2.lm \
+	structsplit1.lm \
+	structsplit2.lm \
 	superid.lm \
 	switch1.lm \
 	switch2.lm \
+	switchvar1.lm \
+	switchvar2.lm \
+	switchvar3.lm \
 	tags1.lm \
 	tags2.lm \
 	tags3.lm \
@@ -587,6 +603,12 @@ EXTRA_DIST = \
 	uiter11.lm \
 	uiter12.lm \
 	uiter13.lm \
+	uiter14.lm \
+	uiter15.lm \
+	uiter16.lm \
+	uiter17.lm \
+	uiter18.lm \
+	uiter19.lm \
 	uiterarg1.lm \
 	uiterarg2.lm \
 	uiterarg3.lm \
