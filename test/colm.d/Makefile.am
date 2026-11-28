@@ -11,6 +11,9 @@ EXTRA_DIST = \
 	actlong1.lm \
 	argv1.lm \
 	argv2.lm \
+	attrtype1.lm \
+	attrtype2.lm \
+	attrtype3.lm \
 	attrval1.lm \
 	backtrack1.lm \
 	backtrack2.lm \
@@ -685,7 +688,13 @@ EXTRA_DIST = \
 	redef7.lm \
 	redef8.lm \
 	redef9.lm \
-	redef10.lm
+	redef10.lm \
+	redef11.lm \
+	redef12.lm \
+	redef13.lm \
+	redef14.lm \
+	redef15.lm \
+	redef16.lm
 
 # Out of tree the harness links the case files into the build directory, as
 # the cases open their inputs and includes relative to it.

@@ -411,6 +411,31 @@ void GenericType::declare( Compiler *pd, Namespace *nspace )
 	}
 }
 
+/* A redef's [...] takes a def's production into the redef's lang el, whose
+ * object is the redef's. Give that object the names of the production's
+ * children, as cflDef() does for a def's own productions: an element's label,
+ * or its type's name if it has none. A name the object has already gets the
+ * child too, as for two productions of one def. */
+static void declareKeptCaptures( ObjectDef *objectDef, Production *prod )
+{
+	if ( prod->prodElList == 0 )
+		return;
+
+	for ( ProdElList::Iter pel = *prod->prodElList; pel.lte(); pel++ ) {
+		if ( pel->captureField == 0 )
+			continue;
+
+		ObjectField *of = objectDef->rootScope->checkRedecl( pel->captureField->name );
+		if ( of == 0 ) {
+			of = ObjectField::cons( pel->captureField->loc, ObjectField::RhsNameType,
+					pel->typeRef, pel->captureField->name );
+			objectDef->rootScope->insertField( of->name, of );
+		}
+
+		of->rhsVal.append( RhsVal( pel ) );
+	}
+}
+
 void Namespace::declare( Compiler *pd )
 {
 	for ( GenericList::Iter g = genericList; g.lte(); g++ )
@@ -472,6 +497,9 @@ void Namespace::declare( Compiler *pd )
 		}
 	}
 
+	/* The lang els of the defs and redefs here, in their order. */
+	Vector<LangEl*> declared;
+
 	for ( NtDefList::Iter n = ntDefList; n.lte(); n++ ) {
 		/* Get the language element. */
 		if ( n->isRedef ) {
@@ -503,6 +531,7 @@ void Namespace::declare( Compiler *pd )
 						Production *prod = langEl->prodList.detachFirst();
 						prod->prodNum = combined.length();
 						combined.append( prod );
+						declareKeptCaptures( n->objectDef, prod );
 					}
 				}
 				else {
@@ -525,15 +554,23 @@ void Namespace::declare( Compiler *pd )
 			n->contextIn->isContext = true;
 		langEl->prodList.transfer( *n->prodList );
 
-		for ( LelProdList::Iter d = langEl->prodList; d.lte(); d++ ) {
+		for ( LelProdList::Iter d = langEl->prodList; d.lte(); d++ )
 			d->prodName = langEl;
 
+		declared.append( langEl );
+	}
+
+	/* A production's action gets lhs and r1 to rN once, typed as the lang el
+	 * that ends up with the production. A redef takes the def's productions
+	 * with [...] into a lang el of its own, with the redef's attributes, so
+	 * this waits until every redef here has run. A def's lang el that a redef
+	 * took the productions from has none left. */
+	for ( Vector<LangEl*>::Iter l = declared; l.lte(); l++ ) {
+		for ( LelProdList::Iter d = (*l)->prodList; d.lte(); d++ ) {
 			if ( d->redBlock != 0 ) {
-				pd->addProdRedObjectVar( d->redBlock->localFrame, langEl );
+				pd->addProdRedObjectVar( d->redBlock->localFrame, *l );
 				pd->addProdRHSVars( d->redBlock->localFrame, d->prodElList );
 			}
-
-			/* References to the reduce item. */
 		}
 	}
 
