@@ -25,8 +25,9 @@ says what, and leaves how to them.
    local, a parameter, a return value, a global, a list's value, a map's key
    or value, a value the VM holds part way through an expression, a def or a
    token attribute of a tree, and the references the runtime keeps for the
-   program, such as a parser's to its context and its input, and those to
-   `stdin`, `stdout`, `stderr` and `argv`.
+   program, such as a parser's to its context and its input, an input's to
+   each stream pushed or sent into it, a `for` loop's to the list or map it
+   is over, and those to `stdin`, `stdout`, `stderr` and `argv`.
 3. A strong reference goes when its place is overwritten, when its local or
    parameter goes out of scope, however its function or action is left (a
    return, a reject or exit), when its element leaves its list or map, or
@@ -93,12 +94,19 @@ says what, and leaves how to them.
     which holds the context, and a tree whose attribute holds a `list<str>`.
     In this repository that is `doc/colm/code/struct_route.lm`
     (`Next: stop`), `lang_object` in `grammar/c++/c++.lm` and `lookup1.lm`,
-    the parser a context's field holds in `accumbt2.lm`, `ctxset1.lm`,
-    `ntrejbt5.lm`, `sendown1.lm` to `sendown4.lm`, `undofrag2.lm` and
-    `undofrag3.lm`, and the attribute in `globread2.lm` and `refcopy13.lm`,
+    `foo` in `pointer1.lm`, the parser a context's field holds in
+    `accumbt2.lm`, `ctxset1.lm`, `ntrejbt5.lm`, `undofrag2.lm` and
+    `undofrag3.lm`, the attribute in `globread2.lm` and `refcopy13.lm`, and
+    the parser a def's attribute holds in `sendown1.lm` to `sendown4.lm`,
     all in `test/colm.d`, which change when the check lands.
 15. Apart from what 14 rejects, a program that compiles today still
-    compiles, and prints the same output.
+    compiles, and prints the same output, but for one change: a stream is
+    closed when it is freed (1), as `close()` closes it, not when the
+    program ends. A stream the program drops without closing it, by giving
+    its variable another value or by leaving the variable's scope, is
+    written out there, and a write that fails stops the program there.
+    `stdin`, `stdout` and `stderr` are held until exit, and the streams
+    still open at exit are closed in the order they were opened, as today.
 
 ## Seeing lost structs
 
@@ -121,6 +129,12 @@ clean:
   and a weak attribute reads nil once its target is freed.
 - A parent and child, the child linked back by a weak reference, are freed in
   full: no lost structs.
+- A stream the program drops without closing it is closed at the drop: a
+  file reads back what was sent to it, and a stream on `/dev/full` stops
+  the program there.
+- An input reads a stream pushed into it after the statement that opened
+  the stream has ended, and a `for` loop goes on over a list that a
+  function it calls has replaced.
 - Backing up keeps a struct that an undone action dropped, frees one that
   only the undone action held, and gives a weak reference back its old
   target, or nil.

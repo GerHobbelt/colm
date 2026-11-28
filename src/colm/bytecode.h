@@ -99,6 +99,7 @@ typedef unsigned char uchar;
 
 #define IN_POP_TREE              0x1d
 #define IN_POP_N_WORDS           0x1e
+#define IN_POP_EXPR              0x5c
 #define IN_POP_VAL               0xbe
 #define IN_DUP_VAL               0x1f
 #define IN_DUP_TREE              0xf2
@@ -300,6 +301,7 @@ typedef unsigned char uchar;
 #define IN_LOAD_CONTEXT_BKT      0xcb
 
 #define IN_SET_PARSER_CONTEXT    0xd0
+#define IN_RELEASE_PARSER_CONTEXT 0x6c
 #define IN_SET_PARSER_INPUT      0x96
 
 #define IN_GET_RHS_VAL_R         0xd7
@@ -408,6 +410,12 @@ typedef unsigned char uchar;
 #define TRIM_DEFAULT 0x01
 #define TRIM_YES     0x02
 #define TRIM_NO      0x03
+
+/* What IN_SET_PARSER_CONTEXT gives the context to: a parser made with new, a
+ * parse, or a parse with an item after the first that runs code. */
+#define CONTEXT_TO_NEW_PARSER    0x01
+#define CONTEXT_TO_PARSE         0x02
+#define CONTEXT_TO_RESTART_PARSE 0x03
 
 /* Types of Generics. */
 enum GEN {
