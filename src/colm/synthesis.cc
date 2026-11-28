@@ -1098,12 +1098,12 @@ void LangVarRef::noteGlobalUse( Compiler *pd, GlobalUse::Kind kind,
 
 /* What goes into a context object through a context reference: a new object,
  * nil, something read through the same root, or a unique local, which moves.
- * Anything else could be held elsewhere too, and changed from there while a
- * parser the object is lent to can back up. A tree that shares such a value
- * is never new: a cons or a parse can put into it what is held elsewhere. So
- * the object gets one from its parse's actions. What goes into a unique local
- * is checked the same way, but only ends it: nothing moves into a local, nor
- * is refused. */
+ * A new object that the new's capture holds too isn't new. Anything else could
+ * be held elsewhere too, and changed from there while a parser the object is
+ * lent to can back up. A tree that shares such a value is never new: a cons or
+ * a parse can put into it what is held elsewhere. So the object gets one from
+ * its parse's actions. What goes into a unique local is checked the same way,
+ * but only ends it: nothing moves into a local, nor is refused. */
 static UniqueType *evaluateSetupValue( Compiler *pd, CodeVect &code, LangExpr *expr )
 {
 	if ( !pd->ctxStore )
@@ -1116,8 +1116,8 @@ static UniqueType *evaluateSetupValue( Compiler *pd, CodeVect &code, LangExpr *e
 	pd->ctxStoreUnique = false;
 
 	LangTerm *term = expr->type == LangExpr::TermType ? expr->term : 0;
-	bool fresh = term != 0 && ( term->type == LangTerm::NewType ||
-			term->type == LangTerm::NilType );
+	bool fresh = term != 0 && ( ( term->type == LangTerm::NewType &&
+			term->varRef == 0 ) || term->type == LangTerm::NilType );
 	bool through = false;
 	ObjectField *valueRoot;
 	ObjectField *moving = 0;
@@ -1153,6 +1153,10 @@ static UniqueType *evaluateSetupValue( Compiler *pd, CodeVect &code, LangExpr *e
 
 	if ( !intoUnique && ctxHeldRef( ut ) && !fresh && !through && moving == 0 ) {
 		const InputLoc &loc = term != 0 ? term->loc : expr->loc;
+		if ( term != 0 && term->type == LangTerm::NewType ) {
+			error(loc) << "cannot put the new object into " << name << ": " <<
+					term->varRef->name << " holds it too" << endp;
+		}
 		error(loc) << "only a new object, nil, what " << name <<
 				" holds or a variable used only through -> since its new "
 				"can go into " << name << endp;
@@ -3422,17 +3426,37 @@ void LangTerm::checkSendChange( Compiler *pd, UniqueType *varUt, bool putsRef ) 
 	}
 }
 
+/* A send's value is what it was sent to, a parser or a stream. Kept, it is
+ * the local the target starts at, used as a value, or something read out of
+ * it: either way that local isn't unique any more. Read out of a context
+ * object, it is taken out, which checkContextValue() refuses, and read out of
+ * a global, it is a take, as evaluate() notes one. */
+static void sendValueKept( Compiler *pd, const LangVarRef *varRef, bool dropped )
+{
+	if ( dropped )
+		return;
+
+	UniqueType *ut = varRef->lookup( pd );
+	varRef->checkContextValue( pd, varRef->lookupField( pd ), ut, false );
+	if ( pd->revertOn && heldRef( pd, ut ) )
+		varRef->noteGlobalUse( pd, GlobalUse::Take,
+				varRef->qual->length() > 0 ? varRef->name : String() );
+
+	ObjectField *root;
+	if ( varRef->ownRoot( pd, root ) && root != 0 )
+		pd->endUnique( root );
+}
+
 /* A send that ends with eos finishes the parser. A send's value is the
  * parser: kept, it is a use of the parser as a value. */
 void LangTerm::sendFinish( Compiler *pd, bool dropped ) const
 {
+	sendValueKept( pd, varRef, dropped );
 	if ( varRef->qual->length() > 0 || !varRef->isLocalRef() )
 		return;
 	ObjectField *var = varRef->scope->findField( varRef->name );
-	if ( var != 0 && !dropped ) {
+	if ( var != 0 && !dropped )
 		parserValueUse( pd, var, varRef->loc );
-		pd->endUnique( var );
-	}
 	if ( !eof )
 		return;
 	if ( var != 0 && pd->lentToParser( var ) && pd->throwaway == 0 ) {
@@ -3462,10 +3486,12 @@ UniqueType *LangTerm::evaluateSend( Compiler *pd, CodeVect &code ) const
 	UniqueType *varUt = varRef->lookup( pd );
 	bool sentStream = false;
 
-	if ( varUt == pd->uniqueTypeStream )
+	if ( varUt == pd->uniqueTypeStream || varUt->listOf( pd->uniqueTypeStream ) ) {
+		bool dropped = pd->sendDropped;
+		pd->sendDropped = false;
 		evaluateSendStream( pd, code );
-	else if ( varUt->listOf( pd->uniqueTypeStream ) )
-		evaluateSendStream( pd, code );
+		sendValueKept( pd, varRef, dropped );
+	}
 	else if ( varUt->parser() ) {
 		bool dropped = pd->sendDropped;
 		pd->sendDropped = false;
@@ -6106,8 +6132,9 @@ static String cycleStep( CycleEdge *edge )
  * node is a type that can hold a struct, and an edge says a thing of one
  * type can hold one of another strongly. A component of the graph with a
  * field, an attribute or a make_token argument inside it is a cycle, given
- * one error at the first such place. See
- * doc/colm/design/struct-cycle-check-design.md. */
+ * one error at the first such place. A context's field that holds a context
+ * is an edge but no place, so contexts that hold contexts alone make none.
+ * See doc/colm/design/struct-cycle-check-design.md. */
 void Compiler::checkStrongCycles()
 {
 	CycleGraph graph;
@@ -6124,8 +6151,19 @@ void Compiler::checkStrongCycles()
 			if ( field->type != ObjectField::StructFieldType )
 				continue;
 
-			CycleNode *to = graph.typeNode( field->typeRef->resolveType( this ) );
-			CycleEdge *edge = graph.addPlace( CycleEdge::Field, from, to, field->loc );
+			UniqueType *ut = field->typeRef->resolveType( this );
+			CycleNode *to = graph.typeNode( ut );
+
+			/* A field that holds a context object, which only a context's
+			 * can, is no place, though a path can pass it. Nothing moves an
+			 * object out of a field, and a local put into a place reached
+			 * through it is refused, since noteMove() comes before the
+			 * target is used. So such fields alone make chains of objects. */
+			bool context = ut->typeId == TYPE_STRUCT &&
+					ut->structEl->structDef->isContext;
+			CycleEdge *edge = context ?
+					graph.addEdge( CycleEdge::Field, from, to ) :
+					graph.addPlace( CycleEdge::Field, from, to, field->loc );
 			if ( edge != 0 ) {
 				edge->structEl = sel;
 				edge->field = field;
