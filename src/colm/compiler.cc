@@ -321,9 +321,15 @@ Compiler::Compiler( )
 	curFunction(0),
 	unwindLoop(0),
 	loopDepth(0),
-	stmtListDepth(0),
-	setupStoreVar(0),
-	newParserContext(false),
+	newParserVar(0),
+	newParserLent(false),
+	newParserRoot(0),
+	newParserField(false),
+	ctxStore(false),
+	ctxStoreRoot(0),
+	sendTarget(false),
+	sendDropped(false),
+	throwaway(0),
 	ctxValueInPlace(false),
 	nextObjectId(1),     /* 0 is  reserved for no object. */
 	nextFrameId(0),
@@ -1132,5 +1138,9 @@ void Compiler::compile()
 	
 	/* Parse constructors and patterns. */
 	parsePatterns();
+
+	/* Refuse struct types that can hold themselves. It needs the make_token
+	 * arguments, so it comes once all the code is compiled. */
+	checkStrongCycles();
 }
 

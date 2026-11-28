@@ -283,29 +283,11 @@ static void map_change_check( program_t *prg, map_t *map, int undo )
 	}
 }
 
-/* Takes a struct off the program's heap list, the inverse of
- * colm_struct_add(). Only colm_clear_heap(), at exit, frees what is on it. */
-static void heap_unlink( program_t *prg, struct colm_struct *s )
-{
-	if ( s->prev == 0 )
-		prg->heap.head = s->next;
-	else
-		s->prev->next = s->next;
-
-	if ( s->next == 0 )
-		prg->heap.tail = s->prev;
-	else
-		s->next->prev = s->prev;
-
-	s->prev = s->next = 0;
-}
-
 /* Frees the struct of a list's or a map's element that nothing holds any
  * more. colm_struct_delete() downrefs its trees: its value, and a map
  * element's key. */
 static void el_free( program_t *prg, tree_t **sp, struct colm_struct *s )
 {
-	heap_unlink( prg, s );
 	colm_struct_delete( prg, sp, s );
 }
 
@@ -346,29 +328,6 @@ static void parser_check( program_t *prg, parser_t *parser )
 static void colm_parser_set_context( program_t *prg, tree_t **sp, parser_t *parser, struct_t *val )
 {
 	parser->pda_run->context = val;
-}
-
-/* The slot past a context object's fields, which names the parser that holds
- * the object, or is nil. Two parsers given one object would change it under
- * each other, and backing up over an action of either would then work on data
- * that isn't as the action left it. So the object is held from when a parser
- * is given it, for the parser whose backing up backs that parser up: its
- * owner (IN_SET_PARSER_OWNER). The owner holds it while it can back up. */
-static value_t *context_hold( program_t *prg, struct_t *context )
-{
-	long size = prg->rtd->sel_info[context->id - prg->rtd->num_lang_els].size;
-	return colm_struct_get_addr( context, value_t*, size - 1 );
-}
-
-/* The parser that holds what parser is given. A parse that an action starts,
- * other than one with an item after the first that runs code, names the owner
- * of the parser the action belongs to, as does such a parse once it has
- * ended. Every other parser is its own owner. */
-static parser_t *parser_owner( parser_t *parser )
-{
-	while ( parser->pda_run->hold_owner != parser )
-		parser = parser->pda_run->hold_owner;
-	return parser;
 }
 
 /* The context that a context variable is used through: the context of the
@@ -1027,8 +986,7 @@ static list_t *construct_argv( program_t *prg, int argc, const char **argv, cons
 		tree_t *arg = construct_string( prg, head );
 		colm_tree_upref( prg, arg );
 
-		struct_t *strct = colm_struct_new_size( prg, 16 );
-		strct->id = prg->rtd->argv_el_id;
+		struct_t *strct = colm_struct_new_el( prg, prg->rtd->argv_el_id );
 		colm_struct_set_field( strct, tree_t*, 0, arg );
 		list_el_t *list_el = colm_struct_get_addr( strct, list_el_t*, 1 );
 		colm_list_append( list, list_el );
@@ -1044,8 +1002,7 @@ static list_t *construct_stds( program_t *prg )
 
 	list_t *list = (list_t*)colm_construct_generic( prg, prg->rtd->stds_generic_id, 0 );
 
-	struct_t *strct = colm_struct_new_size( prg, 16 );
-	strct->id = prg->rtd->stds_el_id;
+	struct_t *strct = colm_struct_new_el( prg, prg->rtd->stds_el_id );
 	colm_struct_set_field( strct, stream_t*, 0, prg->stdout_val );
 	list_el_t *list_el = colm_struct_get_addr( strct, list_el_t*, 1 );
 	colm_list_append( list, list_el );
@@ -1564,29 +1521,6 @@ again:
 			break;
 		}
 
-		case IN_SET_PARSER_OWNER: {
-			uchar made_for;
-			read_byte( made_for );
-
-			debug( prg, REALM_BYTECODE, "IN_SET_PARSER_OWNER\n" );
-
-			/* A parse that an action starts runs inside the action, and is
-			 * backed up with it, so the action's owner holds what it is
-			 * given. A parse with an item after the first that runs code can
-			 * back up between its items, while the action's code runs, so it
-			 * holds for itself until it ends, as a parser made with new and a
-			 * parse outside any action do. */
-			parser_t *parser = vm_pop_parser();
-			if ( made_for == PARSER_PARSE && exec->parser != 0 )
-				parser->pda_run->hold_owner = parser_owner( exec->parser );
-			else {
-				parser->pda_run->hold_owner = parser;
-				parser->pda_run->holding = 1;
-			}
-			vm_push_parser( parser );
-			break;
-		}
-
 		case IN_SET_PARSER_CONTEXT: {
 			debug( prg, REALM_BYTECODE, "IN_SET_PARSER_CONTEXT\n" );
 
@@ -1596,40 +1530,8 @@ again:
 			if ( strct == 0 )
 				runtime_error( prg, "giving a parser a nil context" );
 
-			/* Parsers with the same owner can share the object: the owner
-			 * backs their actions up last first. Any other parser can be
-			 * given it once the owner holding it has ended. */
-			parser_t *owner = parser_owner( parser );
-			value_t *hold = context_hold( prg, strct );
-			if ( *hold != 0 ) {
-				parser_t *holder = parser_owner( (parser_t*)*hold );
-				if ( holder != owner && holder->pda_run->holding ) {
-					runtime_error( prg, "giving a parser a context "
-							"that another parser holds" );
-				}
-			}
-			*hold = (value_t)owner;
-
 			colm_parser_set_context( prg, sp, parser, strct );
 
-			vm_push_parser( parser );
-			break;
-		}
-
-		case IN_RELEASE_PARSER_CONTEXT: {
-			debug( prg, REALM_BYTECODE, "IN_RELEASE_PARSER_CONTEXT\n" );
-
-			/* A parse that held for itself has ended. Outside any action it
-			 * can't back up any more, and lets what it holds go. In an
-			 * action, backing up over the action can still back it up, so
-			 * the action's owner holds what it held. */
-			parser_t *parser = vm_pop_parser();
-			struct pda_run *pda_run = parser->pda_run;
-			if ( pda_run->hold_owner == parser ) {
-				pda_run->holding = 0;
-				if ( exec->parser != 0 )
-					pda_run->hold_owner = parser_owner( exec->parser );
-			}
 			vm_push_parser( parser );
 			break;
 		}
@@ -5059,7 +4961,8 @@ again:
 				/* As colm_vmap_insert(), but an element the map doesn't take,
 				 * since it has the key, is freed at once. */
 				struct generic_info *gi = map->generic_info;
-				struct colm_struct *el = colm_struct_new( prg, gi->el_struct_id );
+				struct colm_struct *el = colm_struct_new_el( prg,
+						gi->el_struct_id );
 				colm_struct_set_field( el, struct_t*, gi->el_offset, key );
 				colm_struct_set_field( el, struct_t*, 0, value );
 				if ( colm_map_insert( prg, map, colm_struct_get_addr( el,
@@ -5085,7 +4988,8 @@ again:
 
 				/* As in FN_VMAP_INSERT_WC. */
 				struct generic_info *gi = map->generic_info;
-				struct colm_struct *el = colm_struct_new( prg, gi->el_struct_id );
+				struct colm_struct *el = colm_struct_new_el( prg,
+						gi->el_struct_id );
 				colm_struct_set_field( el, struct_t*, gi->el_offset, key );
 				colm_struct_set_field( el, struct_t*, 0, value );
 				map_el_t *inserted = colm_map_insert( prg, map,
@@ -5173,15 +5077,14 @@ again:
 
 				map_el_t *map_el = colm_vmap_remove( prg, map, key );
 
-				/* The removed value, as in FN_VMAP_REMOVE_WC. The element
-				 * leaves the heap list: the reverse code holds it now. */
+				/* The removed value, as in FN_VMAP_REMOVE_WC. The reverse code
+				 * holds the element now. */
 				value_t val = 0;
 				if ( map_el != 0 ) {
 					struct colm_struct *el = colm_generic_el_container( prg, map_el, gen_id );
 					val = colm_struct_get_field( el, value_t, 0 );
 					if ( map->generic_info->value_type == TYPE_TREE )
 						colm_tree_upref( prg, (tree_t*)val );
-					heap_unlink( prg, el );
 				}
 				vm_push_value( val );
 
@@ -5210,13 +5113,10 @@ again:
 
 				map_t *map = vm_pop_map();
 
-				/* The map doesn't have the key: it is as the remove left it.
-				 * The element goes back on the heap list. */
+				/* The map doesn't have the key: it is as the remove left it. */
 				if ( map_el != 0 ) {
 					map_change_check( prg, map, 1 );
 					colm_map_insert( prg, map, map_el );
-					colm_struct_add( prg, colm_generic_el_container( prg, map_el,
-							map->generic_info - prg->rtd->generic_info ) );
 				}
 				break;
 			}
@@ -5256,7 +5156,8 @@ again:
 				struct_t *key = vm_pop_struct();
 
 				struct generic_info *gi = map->generic_info;
-				struct colm_struct *el = colm_struct_new( prg, gi->el_struct_id );
+				struct colm_struct *el = colm_struct_new_el( prg,
+						gi->el_struct_id );
 				colm_struct_set_field( el, struct_t*, gi->el_offset, key );
 				colm_struct_set_field( el, struct_t*, 0, value );
 
@@ -5475,12 +5376,10 @@ again:
 				list_change_check( prg, list, 0 );
 
 				/* As in the _WC form, but the reverse code holds the element,
-				 * with its own reference to the value, and it leaves the heap
-				 * list. */
+				 * with its own reference to the value. */
 				list_el_t *list_el = list->head;
 				value_t result = colm_vlist_detach_head( prg, list );
 				struct colm_struct *el = colm_generic_el_container( prg, list_el, gen_id );
-				heap_unlink( prg, el );
 				vm_push_value( result );
 
 				/* Set up reverse. */
@@ -5503,7 +5402,6 @@ again:
 
 				/* The element the pop took off goes back, with its value. */
 				struct colm_struct *el = (struct colm_struct*)wel;
-				colm_struct_add( prg, el );
 				colm_list_prepend( list, colm_struct_get_addr( el, list_el_t*,
 						list->generic_info->el_offset ) );
 				break;
@@ -5537,12 +5435,10 @@ again:
 				list_change_check( prg, list, 0 );
 
 				/* As in the _WC form, but the reverse code holds the element,
-				 * with its own reference to the value, and it leaves the heap
-				 * list. */
+				 * with its own reference to the value. */
 				list_el_t *list_el = list->tail;
 				value_t result = colm_vlist_detach_tail( prg, list );
 				struct colm_struct *el = colm_generic_el_container( prg, list_el, gen_id );
-				heap_unlink( prg, el );
 				vm_push_value( result );
 
 				/* Set up reverse. */
@@ -5565,7 +5461,6 @@ again:
 
 				/* The element the pop took off goes back, with its value. */
 				struct colm_struct *el = (struct colm_struct*)wel;
-				colm_struct_add( prg, el );
 				colm_list_append( list, colm_struct_get_addr( el, list_el_t*,
 						list->generic_info->el_offset ) );
 				break;

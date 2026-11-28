@@ -89,12 +89,7 @@ EXTRA_DIST = \
 	ctxchg10.lm \
 	ctxchg11.lm \
 	ctxchg12.lm \
-	ctxchg13.lm \
 	ctxchg14.lm \
-	ctxchg15.lm \
-	ctxchg16.lm \
-	ctxchg17.lm \
-	ctxchg18.lm \
 	ctxgram1.lm \
 	ctxgram2.lm \
 	ctxgram3.lm \
@@ -111,7 +106,35 @@ EXTRA_DIST = \
 	ctxhold7.lm \
 	ctxhold8.lm \
 	ctxhold9.lm \
-	ctxholdmsg1.lm \
+	ctxhold10.lm \
+	ctxhold11.lm \
+	ctxhold12.lm \
+	ctxhold13.lm \
+	ctxlend1.lm \
+	ctxlend2.lm \
+	ctxlend3.lm \
+	ctxown1.lm \
+	ctxown2.lm \
+	ctxown3.lm \
+	ctxown4.lm \
+	ctxown5.lm \
+	ctxown6.lm \
+	ctxown7.lm \
+	ctxown8.lm \
+	ctxown9.lm \
+	ctxown10.lm \
+	ctxown11.lm \
+	ctxown12.lm \
+	ctxown13.lm \
+	ctxown14.lm \
+	ctxown15.lm \
+	ctxown16.lm \
+	ctxown17.lm \
+	ctxown18.lm \
+	ctxown19.lm \
+	ctxown20.lm \
+	ctxown21.lm \
+	ctxown22.lm \
 	ctxplace1.lm \
 	ctxplace2.lm \
 	ctxplace3.lm \
@@ -158,6 +181,22 @@ EXTRA_DIST = \
 	ctxtype6.lm \
 	ctxvar1.lm \
 	ctxvarmsg1.lm \
+	cycle1.lm \
+	cycle2.lm \
+	cycle3.lm \
+	cycle4.lm \
+	cycle5.lm \
+	cycle6.lm \
+	cycle7.lm \
+	cycle8.lm \
+	cycle9.lm \
+	cycle10.lm \
+	cycle11.lm \
+	cycle12.lm \
+	cycle13.lm \
+	cycle14.lm \
+	cycle15.lm \
+	cycleweak1.lm \
 	decl1.lm \
 	decl2.lm \
 	decl3.lm \
@@ -168,6 +207,7 @@ EXTRA_DIST = \
 	earlytree2.lm \
 	earlytreemsg1.lm \
 	elfree1.lm \
+	elstruct1.lm \
 	exit1.lm \
 	exit2.lm \
 	exit3.lm \
@@ -605,6 +645,8 @@ EXTRA_DIST = \
 	streamseq2.lm \
 	string.lm \
 	struct1.lm \
+	structfree1.lm \
+	structfree2.lm \
 	structmsg1.lm \
 	structnil1.lm \
 	structnil2.lm \
