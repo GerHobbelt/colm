@@ -292,6 +292,17 @@ UniqueType *Compiler::findUniqueType( enum TYPE typeId, GenericType *generic )
 	return uniqueType;
 }
 
+UniqueType *Compiler::findUniqueType( enum TYPE typeId, UniqueType *target )
+{
+	UniqueType searchKey( typeId, target );
+	UniqueType *uniqueType = uniqeTypeMap.find( &searchKey );
+	if ( uniqueType == 0 ) {
+		uniqueType = new UniqueType( typeId, target );
+		uniqeTypeMap.insert( uniqueType );
+	}
+	return uniqueType;
+}
+
 /* 0-based. */
 ObjectField *ObjectDef::findFieldNum( long offset )
 {
@@ -407,7 +418,7 @@ UniqueType *LangVarRef::loadField( Compiler *pd, CodeVect &code,
 
 	UniqueType *elUT = el->typeRef->uniqueType;
 
-	if ( elUT->ptr() || elUT->scalar() ) {
+	if ( elUT->ptr() || elUT->scalar() || elUT->weak() ) {
 		if ( forWriting ) {
 			/* The instruction, depends on whether or not we are reverting. */
 			if ( pd->revertOn && revert )
@@ -485,7 +496,8 @@ UniqueType *LangVarRef::loadField( Compiler *pd, CodeVect &code,
 	if ( elUT->typeId == TYPE_ITER )
 		elUT = el->typeRef->searchUniqueType;
 
-	return elUT;
+	/* A weak reference is read as its target. */
+	return elUT->readType();
 }
 
 /* The qualification must start at a local frame. There cannot be any pointer. */
@@ -600,20 +612,14 @@ void Compiler::endReachableSetups()
  * code holding it could change, and that a context object can hold. */
 static bool ctxHeldRef( UniqueType *ut )
 {
+	/* A weak reference is held as its target. */
+	ut = ut->readType();
+
 	if ( ut->typeId == TYPE_GENERIC )
 		return true;
 	if ( ut->typeId == TYPE_STRUCT && !ut->structEl->structDef->isContext )
 		return true;
 	return false;
-}
-
-/* A for loop reads what it goes over in place if it is named, and the loop's
- * values aren't what could be changed. */
-static bool forInPlace( UniqueType *searchUT, CallArgVect *args )
-{
-	return !ctxHeldRef( searchUT ) && args != 0 && args->length() == 1 &&
-			args->data[0]->expr->type == LangExpr::TermType &&
-			args->data[0]->expr->term->type == LangTerm::VarRefType;
 }
 
 /* A tree type that refTrees has, as far as it is found. Any can be any tree. */
@@ -675,15 +681,59 @@ bool Compiler::treeHoldsRef( LangEl *lel )
 	return refTreeSoFar( this, lel );
 }
 
-/* What code holding it could change, and a global can hold: as for a context
- * object, and a tree whose attributes, or a tree's below it, can hold such a
- * value, since a copy of the tree shares it. */
-static bool globalHeldRef( Compiler *pd, UniqueType *ut )
+/* The article a message puts before a type's name: an any, an item, a
+ * holder. */
+static const char *article( const String &name )
 {
-	if ( ctxHeldRef( ut ) )
-		return true;
+	char c = name.length() > 0 ? name.data[0] : 0;
+	switch ( c ) {
+		case 'a': case 'e': case 'i': case 'o': case 'u':
+		case 'A': case 'E': case 'I': case 'O': case 'U':
+			return "an";
+	}
+	return "a";
+}
+
+/* A tree whose attributes, or a tree's below it, can hold what ctxHeldRef()
+ * counts: a copy of the tree shares it. */
+static bool sharesRef( Compiler *pd, UniqueType *ut )
+{
 	return ( ut->typeId == TYPE_TREE || ut->typeId == TYPE_REF ) &&
 			ut->langEl != 0 && pd->treeHoldsRef( ut->langEl );
+}
+
+/* What code holding it could change, and a context object or a global can
+ * hold: what ctxHeldRef() counts, and a tree that shares such a value. */
+static bool heldRef( Compiler *pd, UniqueType *ut )
+{
+	return ctxHeldRef( ut ) || sharesRef( pd, ut );
+}
+
+/* A for loop reads what it goes over in place if it is named, and the loop's
+ * values aren't what could be changed. */
+static bool forInPlace( Compiler *pd, UniqueType *searchUT, CallArgVect *args )
+{
+	return !heldRef( pd, searchUT ) && args != 0 && args->length() == 1 &&
+			args->data[0]->expr->type == LangExpr::TermType &&
+			args->data[0]->expr->term->type == LangTerm::VarRefType;
+}
+
+/* A tree goes into a parse as itself, not as a copy, when it is sent with
+ * send_tree, parsed with parse_tree or pushed onto a parser's input. One that
+ * shares what its attributes hold would let the program change what the
+ * parser's actions change while the parser can back up over them. */
+static void checkTreeIntoParse( Compiler *pd, LangExpr *expr, UniqueType *ut,
+		const char *what, const char *where, const char *instead )
+{
+	if ( !sharesRef( pd, ut ) )
+		return;
+
+	/* An expression that is a single term has its location in the term. */
+	const InputLoc &loc = expr->type == LangExpr::TermType ?
+			expr->term->loc : expr->loc;
+	error( loc ) << "cannot " << what << " " << article( ut->langEl->xmlTag ) <<
+			" " << ut->langEl->xmlTag << ", which can hold a list, map, parser, "
+			"stream or struct" << where << ": " << instead << endp;
 }
 
 /* Outside its parse's actions, a context object is changed only while it is
@@ -710,11 +760,12 @@ void LangVarRef::checkContextChange( Compiler *pd, const VarRefLookup &lookup ) 
 
 /* Outside its parse's actions, what a context object holds that could be
  * changed is read in place, never taken out, unless inPlace says the use is
- * one of the few that read it there. */
+ * one of the few that read it there. A tree that shares such a value is
+ * taken out by any use of it as a value. */
 void LangVarRef::checkContextValue( Compiler *pd, const VarRefLookup &lookup,
 		UniqueType *ut, bool inPlace ) const
 {
-	if ( lookup.firstCtxPart < 0 || !ctxHeldRef( ut ) || inPlace )
+	if ( lookup.firstCtxPart < 0 || !heldRef( pd, ut ) || inPlace )
 		return;
 
 	std::ostream &out = error(loc) << "cannot take ";
@@ -777,7 +828,9 @@ ObjectField *LangVarRef::setupVar( Compiler *pd, const VarRefLookup &lookup ) co
 
 /* What a change puts into an object being set up, through var: a new object,
  * nil, or something read out of the object, through var. Anything else
- * could be held elsewhere too, and changed from there. */
+ * could be held elsewhere too, and changed from there. A tree that shares
+ * such a value is never new: a cons or a parse can put into it what is held
+ * elsewhere. So the object gets one from its parse's actions. */
 static UniqueType *evaluateSetupValue( Compiler *pd, CodeVect &code, LangExpr *expr )
 {
 	ObjectField *var = pd->setupStoreVar;
@@ -800,6 +853,14 @@ static UniqueType *evaluateSetupValue( Compiler *pd, CodeVect &code, LangExpr *e
 	pd->ctxValueInPlace = through;
 	UniqueType *ut = expr->evaluate( pd, code );
 	pd->ctxValueInPlace = false;
+
+	if ( sharesRef( pd, ut ) && !fresh && !through ) {
+		const InputLoc &loc = term != 0 ? term->loc : expr->loc;
+		error(loc) << "only nil or what " << var->name << " holds can go into " <<
+				var->name << " as it is set up: " << article( ut->langEl->xmlTag ) <<
+				" " << ut->langEl->xmlTag << " can hold a list, map, parser, "
+				"stream or struct" << endp;
+	}
 
 	if ( ctxHeldRef( ut ) && !fresh && !through ) {
 		const InputLoc &loc = term != 0 ? term->loc : expr->loc;
@@ -1021,6 +1082,11 @@ bool castAssignment( Compiler *pd, CodeVect &code, UniqueType *destUT,
 	if ( destUT->typeId == TYPE_GENERIC && srcUT->typeId == TYPE_NIL )
 		return true;
 
+	/* Setting a weak reference from its target type, or nil. */
+	if ( destUT->typeId == TYPE_WEAK &&
+			( srcUT == destUT->target || srcUT->typeId == TYPE_NIL ) )
+		return true;
+
 	if ( destUT->typeId == TYPE_TREE && srcUT->typeId == TYPE_TREE &&
 			srcUT->langEl == pd->anyLangEl )
 		return true;
@@ -1051,7 +1117,7 @@ void LangVarRef::setField( Compiler *pd, CodeVect &code,
 	 * struct, list or map field replaces a pointer, which isn't released as
 	 * a tree. */
 	UniqueType *destUT = el->typeRef->uniqueType;
-	if ( destUT->ptr() || destUT->scalar() ) {
+	if ( destUT->ptr() || destUT->scalar() || destUT->weak() ) {
 		if ( pd->revertOn && revert )
 			code.append( el->inSetValWV );
 		else
@@ -1100,7 +1166,7 @@ UniqueType *LangVarRef::evaluate( Compiler *pd, CodeVect &code, bool forWriting 
 
 	checkContextValue( pd, lookup, ut, inPlace );
 
-	if ( !inPlace && pd->revertOn && globalHeldRef( pd, ut ) )
+	if ( !inPlace && pd->revertOn && heldRef( pd, ut ) )
 		noteGlobalUse( pd, GlobalUse::Take, qual->length() > 0 ? name : String() );
 
 	/* Used as a value, the variable gives its object away: the setup ends. */
@@ -1238,7 +1304,7 @@ IterImpl *LangVarRef::chooseTriterCall( Compiler *pd,
 		 * that a context object holds reads it in place. */
 		CodeVect unused;
 		CallArgVect::Iter pe = *args;
-		pd->ctxValueInPlace = forInPlace( searchUT, args );
+		pd->ctxValueInPlace = forInPlace( pd, searchUT, args );
 		UniqueType *exprUT = (*pe)->expr->evaluate( pd, unused );
 		pd->ctxValueInPlace = false;
 
@@ -1416,6 +1482,16 @@ ObjectField **LangVarRef::evaluateArgs( Compiler *pd, CodeVect &code,
 		else {
 			UniqueType *exprUT = evaluateSetupValue( pd, code, expression );
 			// pd->unwindCode.remove( 0, 1 );
+
+			/* A token action pushes onto its own parser's input, through
+			 * input. Other code pushes onto an input that P->gets() gave. */
+			if ( ( lookup.objMethod->opcodeWV == IN_INPUT_PUSH_WV ||
+					lookup.objMethod->opcodeWV == IN_INPUT_PUSH_IGNORE_WV ) &&
+					!isInbuiltObject() )
+			{
+				checkTreeIntoParse( pd, expression, exprUT, "push",
+						", outside a token action", "push its text" );
+			}
 
 			if ( !castAssignment( pd, code, paramUT, 0, exprUT ) )
 				error(loc) << "arg " << pe.pos()+1 << " is of the wrong type" << endp;
@@ -1620,7 +1696,7 @@ UniqueType *LangVarRef::evaluateCall( Compiler *pd, CodeVect &code, CallArgVect 
 	if ( qual->length() > 0 ) {
 		if ( change )
 			noteGlobalUse( pd, GlobalUse::Change, String() );
-		if ( pd->revertOn && globalHeldRef( pd, lookup.uniqueType ) )
+		if ( pd->revertOn && heldRef( pd, lookup.uniqueType ) )
 			noteGlobalUse( pd, GlobalUse::Take, "what " + name + " gives" );
 	}
 
@@ -1665,8 +1741,9 @@ UniqueType *LangVarRef::evaluateCall( Compiler *pd, CodeVect &code, CallArgVect 
 	if ( func != 0 && !func->inHost )
 		code.append( IN_LOAD_RETVAL );
 
-	/* Return the type to the expression. */
-	return lookup.uniqueType;
+	/* Return the type to the expression. A weak result is read as its
+	 * target. */
+	return lookup.uniqueType->readType();
 }
 
 /* Can match on a tree or a ref. A tree always comes back. */
@@ -1904,7 +1981,8 @@ UniqueType *LangTerm::evaluateNew( Compiler *pd, CodeVect &code ) const
 		code.appendHalf( 0 ); // stopId
 
 		if ( newUT->generic->typeId == GEN_PARSER ) {
-
+			code.append( IN_SET_PARSER_OWNER );
+			code.append( PARSER_NEW );
 		}
 	}
 	else if ( newUT->typeId == TYPE_STRUCT && newUT->structEl == pd->streamSel ) {
@@ -1932,7 +2010,6 @@ UniqueType *LangTerm::evaluateNew( Compiler *pd, CodeVect &code ) const
 				checkParserContext( fieldInitArgs->data[i], argUT,
 						newUT->generic->elUt->langEl );
 				code.append( IN_SET_PARSER_CONTEXT );
-				code.append( CONTEXT_TO_NEW_PARSER );
 				contextGiven = true;
 			}
 			else {
@@ -2183,11 +2260,16 @@ UniqueType *LangTerm::evaluateParse( Compiler *pd, CodeVect &code,
 		code.appendHalf( stopId );
 	}
 
+	/* Who holds what the parser is given. A parse with an item after the
+	 * first that runs other code is marked so below. */
+	code.append( IN_SET_PARSER_OWNER );
+	long madeForPos = code.length();
+	code.append( PARSER_PARSE );
+
 	/*
 	 * First load the context into the parser.
 	 */
 	bool contextGiven = false;
-	long givenToPos = -1;
 	if ( context ) {
 		for ( int i = 0; i < fieldInitArgs->length(); i++ ) {
 			/* Eval what we are initializing with. */
@@ -2199,9 +2281,17 @@ UniqueType *LangTerm::evaluateParse( Compiler *pd, CodeVect &code,
 			else if ( argUT->typeId == TYPE_STRUCT && targetUT->langEl->contextIn != 0 ) {
 				checkParserContext( fieldInitArgs->data[i], argUT,
 						targetUT->langEl );
+
+				/* One context, as new parser takes: a second would replace
+				 * the first, which would stay held. */
+				if ( contextGiven ) {
+					const FieldInit *arg = fieldInitArgs->data[i];
+					const InputLoc &argLoc = arg->expr->type == LangExpr::TermType ?
+							arg->expr->term->loc : arg->expr->loc;
+					error(argLoc) << "parse command requires just context and input" << endp;
+				}
+
 				code.append( IN_SET_PARSER_CONTEXT );
-				givenToPos = code.length();
-				code.append( CONTEXT_TO_PARSE );
 				contextGiven = true;
 			}
 			else {
@@ -2260,8 +2350,7 @@ UniqueType *LangTerm::evaluateParse( Compiler *pd, CodeVect &code,
 				UniqueType *ut = item->expr->evaluate( pd, code );
 				if ( item.ptr != parserText->list->head && pd->otherCodeRuns != runs ) {
 					pd->restartTypes.insert( targetUT->langEl );
-					if ( givenToPos >= 0 )
-						code.data[givenToPos] = CONTEXT_TO_RESTART_PARSE;
+					code.data[madeForPos] = PARSER_RESTART_PARSE;
 				}
 
 				if ( ut->typeId == TYPE_VOID ) {
@@ -2272,6 +2361,10 @@ UniqueType *LangTerm::evaluateParse( Compiler *pd, CodeVect &code,
 
 				checkSendItem( pd, item, ut, true, "only a tree, str, int, bool "
 						"or stream can be sent to a parser" );
+				if ( tree ) {
+					checkTreeIntoParse( pd, item->expr, ut, "parse_tree", "",
+							"parse its text" );
+				}
 
 				if ( ut->typeId == TYPE_INT || ut->typeId == TYPE_BOOL )
 					code.append( IN_INT_TO_STR );
@@ -2313,9 +2406,9 @@ UniqueType *LangTerm::evaluateParse( Compiler *pd, CodeVect &code,
 		parseFrag( pd, code, stopId );
 	}
 
-	/* The parse is over: outside an action, it lets its context go. */
-	if ( contextGiven )
-		code.append( IN_RELEASE_PARSER_CONTEXT );
+	/* The parse is over: if it held for itself, outside an action it lets
+	 * what it holds go, and in one it hands it to the action's owner. */
+	code.append( IN_RELEASE_PARSER_CONTEXT );
 
 	if ( parserText->reduce ) {
 		code.append( IN_REDUCE_COMMIT );
@@ -2471,6 +2564,10 @@ void LangTerm::evaluateSendParser( Compiler *pd, CodeVect &code, bool strings ) 
 
 				checkSendItem( pd, item, ut, true, "only a tree, str, int, bool "
 						"or stream can be sent to a parser" );
+				if ( !strings ) {
+					checkTreeIntoParse( pd, item->expr, ut, "send_tree", "",
+							"send its text" );
+				}
 
 				if ( ut == pd->uniqueTypeStream )
 					isStream = true;
@@ -3333,16 +3430,7 @@ void LangStmt::compileForIter( Compiler *pd, CodeVect &code ) const
 	/* A loop over the values of a list or a map that a context object holds
 	 * reads it in place. */
 	bool inPlace = iterImpl->useGenericId &&
-			forInPlace( searchUT, iterCall->langTerm->args );
-
-	/* In a loop over a global's list or map, values that are trees whose
-	 * attributes can hold a list, map or struct are copies that share them:
-	 * a take. */
-	if ( inPlace && pd->revertOn && globalHeldRef( pd, searchUT ) ) {
-		LangVarRef *over = iterCall->langTerm->args->data[0]->expr->term->varRef;
-		over->noteGlobalUse( pd, GlobalUse::Take,
-				over->qual->length() > 0 ? over->name : String() );
-	}
+			forInPlace( pd, searchUT, iterCall->langTerm->args );
 
 	/* A user iterator is other code. */
 	if ( func != 0 )
@@ -3426,13 +3514,23 @@ void LangStmt::compileForIter( Compiler *pd, CodeVect &code ) const
 
 		generic = argUT->generic;
 
+		/* The loop gives each value or key as a strong reference: a weak
+		 * value's is its target. So the variable has that type, over keys and
+		 * strong values as over weak values. */
+		if ( searchUT->weak() ) {
+			error(loc) << "loop variable " << objField->name <<
+					" can't be weak: the loop gives each value as a strong reference" << endp;
+		}
+
 		if ( iterImpl->type == IterImpl::MapKey ) {
 			if ( !castAssignment( pd, unused, searchUT, 0, generic->keyUt ) ) {
 				error(loc) << "loop variable " << objField->name <<
 						" must have the map's key type" << endp;
 			}
 		}
-		else if ( !castAssignment( pd, unused, searchUT, 0, generic->valueUt ) ) {
+		else if ( !castAssignment( pd, unused, searchUT, 0,
+				generic->valueUt->readType() ) )
+		{
 			error(loc) << "loop variable " << objField->name <<
 					" must have the " << kind << "'s value type" << endp;
 		}

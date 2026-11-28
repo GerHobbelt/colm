@@ -108,8 +108,12 @@ EXTRA_DIST = \
 	ctxhold4.lm \
 	ctxhold5.lm \
 	ctxhold6.lm \
+	ctxhold7.lm \
+	ctxhold8.lm \
+	ctxhold9.lm \
 	ctxholdmsg1.lm \
 	ctxset1.lm \
+	ctxset2.lm \
 	ctxtake1.lm \
 	ctxtake2.lm \
 	ctxtake3.lm \
@@ -118,6 +122,19 @@ EXTRA_DIST = \
 	ctxtake6.lm \
 	ctxtake7.lm \
 	ctxtake8.lm \
+	ctxtake9.lm \
+	ctxtake10.lm \
+	ctxtake11.lm \
+	ctxtake12.lm \
+	ctxtake13.lm \
+	ctxtake14.lm \
+	ctxtake15.lm \
+	ctxtake16.lm \
+	ctxtake17.lm \
+	ctxtake18.lm \
+	ctxtake19.lm \
+	ctxtake20.lm \
+	ctxtake21.lm \
 	ctxthis1.lm \
 	ctxthis2.lm \
 	ctxthis3.lm \
@@ -403,6 +420,7 @@ EXTRA_DIST = \
 	noctx3.lm \
 	noctx4.lm \
 	noctx5.lm \
+	noctx6.lm \
 	nsref1.lm \
 	ntignbt1.lm \
 	ntignbt2.lm \
@@ -563,10 +581,6 @@ EXTRA_DIST = \
 	sendignbt1.lm \
 	sendnil1.lm \
 	sendnilmsg1.lm \
-	sendown1.lm \
-	sendown2.lm \
-	sendown3.lm \
-	sendown4.lm \
 	sendstream.lm \
 	setchildnil1.lm \
 	sprintf.lm \
@@ -607,6 +621,14 @@ EXTRA_DIST = \
 	translate2.lm \
 	travs1.lm \
 	treecmp1.lm \
+	treesend1.lm \
+	treesend2.lm \
+	treesend3.lm \
+	treesend4.lm \
+	treesend5.lm \
+	treesend6.lm \
+	treesend7.lm \
+	treesend8.lm \
 	typeref1.lm \
 	typeref2.lm \
 	typeref3.lm \
@@ -653,6 +675,19 @@ EXTRA_DIST = \
 	utf8.lm \
 	void1.lm \
 	vpop1.lm \
+	weak1.lm \
+	weak2.lm \
+	weak3.lm \
+	weak4.lm \
+	weak5.lm \
+	weak6.lm \
+	weak7.lm \
+	weak8.lm \
+	weak9.lm \
+	weak10.lm \
+	weak11.lm \
+	weak12.lm \
+	weak13.lm \
 	while1.lm \
 	xmlac.lm \
 	yield1.lm \
