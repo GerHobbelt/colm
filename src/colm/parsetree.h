@@ -2694,7 +2694,9 @@ typedef Vector<FieldInit*> FieldInitVect;
 /* A change that revert code makes to what a global holds, or a value it
  * takes out of one that could be changed: kept with the block for
  * Compiler::checkRestartable(). What is taken out is a field of the global,
- * what a call on it gives, or, if what is empty, the global itself. */
+ * what a call on it gives, or, if what is empty, the global itself. A change
+ * that puts a list, map, parser, stream or struct into the global, or a tree
+ * that shares one, puts a reference value in. */
 struct GlobalUse
 {
 	enum Kind { Change, Take };
@@ -2703,6 +2705,7 @@ struct GlobalUse
 	InputLoc loc;
 	String global;
 	String what;
+	bool putsRef;
 };
 
 struct VarRefLookup
@@ -2852,7 +2855,8 @@ struct LangVarRef
 	bool ownRoot( Compiler *pd, ObjectField *&root ) const;
 	void checkOwnedUse( Compiler *pd ) const;
 	bool isGlobalRef( Compiler *pd ) const;
-	void noteGlobalUse( Compiler *pd, GlobalUse::Kind kind, const String &what ) const;
+	void noteGlobalUse( Compiler *pd, GlobalUse::Kind kind, const String &what,
+			bool putsRef = false ) const;
 	void checkContextValue( Compiler *pd, const VarRefLookup &lookup,
 			UniqueType *ut, bool inPlace ) const;
 
@@ -3124,8 +3128,8 @@ struct LangTerm
 	UniqueType *evaluateParse( Compiler *pd, CodeVect &code, bool tree, bool stop ) const;
 	UniqueType *evaluateReadReduce( Compiler *pd, CodeVect &code ) const;
 	void evaluateSendStream( Compiler *pd, CodeVect &code ) const;
-	void evaluateSendParser( Compiler *pd, CodeVect &code, bool strings ) const;
-	void checkSendChange( Compiler *pd, UniqueType *varUt ) const;
+	bool evaluateSendParser( Compiler *pd, CodeVect &code, bool strings ) const;
+	void checkSendChange( Compiler *pd, UniqueType *varUt, bool putsRef ) const;
 	void checkSendTarget( Compiler *pd ) const;
 	void sendFinish( Compiler *pd, bool dropped ) const;
 	UniqueType *evaluateSend( Compiler *pd, CodeVect &code ) const;
@@ -3492,7 +3496,8 @@ struct CodeBlock
 	:
 		frameId(-1),
 		context(0),
-		namesContext(false)
+		namesContext(false),
+		yields(false)
 	{}
 
 	static CodeBlock *cons( StmtList *stmtList, ObjectDef *localFrame ) 
@@ -3524,18 +3529,35 @@ struct CodeBlock
 	Vector<LangEl*> parses;
 
 	/* A call of a function or an iterator, made while the running context
-	 * is lent, which the function can't make if it names the context: the
-	 * function, where the call is, and where the context was lent. Whether
-	 * the block names a context variable or this, and, once closed over
-	 * calls, whether a function it calls does. */
+	 * is lent, or a parameter is lent: the function, where the call is,
+	 * what is lent and where. Checked once all the code is compiled: the
+	 * function can't name the context, if the running context is lent, nor
+	 * yield to a loop's body, which could use what is lent. */
 	struct LentCall
 	{
 		Function *func;
 		InputLoc loc;
 		InputLoc lentLoc;
+		bool running;
+		String what;
 	};
 	Vector<LentCall> lentCalls;
+
+	/* A call given an argument that the running context reaches, such as
+	 * this or a context variable, which the function can't take if it names
+	 * the context: the function, the argument and where. */
+	struct ContextArg
+	{
+		Function *func;
+		InputLoc loc;
+		String arg;
+	};
+	Vector<ContextArg> contextArgs;
+
+	/* Whether the block names a context variable or this, and whether it
+	 * yields. Once closed over calls, whether a function it calls does. */
 	bool namesContext;
+	bool yields;
 };
 
 struct Function

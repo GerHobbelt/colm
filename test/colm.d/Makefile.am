@@ -9,6 +9,8 @@ EXTRA_DIST = \
 	accumbt5.lm \
 	actattr1.lm \
 	actlong1.lm \
+	argcount1.lm \
+	argcount2.lm \
 	argv1.lm \
 	argv2.lm \
 	attrtype1.lm \
@@ -135,6 +137,26 @@ EXTRA_DIST = \
 	ctxown20.lm \
 	ctxown21.lm \
 	ctxown22.lm \
+	ctxown23.lm \
+	ctxown24.lm \
+	ctxown25.lm \
+	ctxown26.lm \
+	ctxown27.lm \
+	ctxown28.lm \
+	ctxown29.lm \
+	ctxown30.lm \
+	ctxown31.lm \
+	ctxown32.lm \
+	ctxown33.lm \
+	ctxown34.lm \
+	ctxown35.lm \
+	ctxown36.lm \
+	ctxown37.lm \
+	ctxown38.lm \
+	ctxown39.lm \
+	ctxown40.lm \
+	ctxown41.lm \
+	ctxown42.lm \
 	ctxplace1.lm \
 	ctxplace2.lm \
 	ctxplace3.lm \
@@ -179,6 +201,21 @@ EXTRA_DIST = \
 	ctxtype4.lm \
 	ctxtype5.lm \
 	ctxtype6.lm \
+	ctxuniq1.lm \
+	ctxuniq2.lm \
+	ctxuniq3.lm \
+	ctxuniq4.lm \
+	ctxuniq5.lm \
+	ctxuniq6.lm \
+	ctxuniq7.lm \
+	ctxuniq8.lm \
+	ctxuniq9.lm \
+	ctxuniq10.lm \
+	ctxuniq11.lm \
+	ctxuniq12.lm \
+	ctxuniq13.lm \
+	ctxuniq15.lm \
+	ctxuniq16.lm \
 	ctxvar1.lm \
 	ctxvarmsg1.lm \
 	cycle1.lm \
@@ -299,8 +336,15 @@ EXTRA_DIST = \
 	globchg15.lm \
 	globchg16.lm \
 	globchg17.lm \
+	globctx1.lm \
+	globctx2.lm \
+	globctx3.lm \
+	globctx4.lm \
+	globctx5.lm \
+	globctx6.lm \
 	globread1.lm \
 	globread2.lm \
+	globread3.lm \
 	globtake1.lm \
 	globtake2.lm \
 	globtake3.lm \
@@ -770,6 +814,7 @@ EXTRA_DIST = \
 	undosplit2.in \
 	include1a.lmi \
 	ctxrule.lmi \
+	ctxpush.lmi \
 	redef1.lm \
 	redef2.lm \
 	redef3.lm \

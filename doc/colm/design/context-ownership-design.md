@@ -237,9 +237,31 @@ iterator that names the context:
     cannot call f while the context object is lent (12:7): f uses the
     context's variables
 
-Outside code needs no such note: a function can reach a context object only
-through its parameters, which the caller can't give it while the object is
-lent.
+A `yield` runs the body of the loop over the iterator, and in an action
+that body can use the context's variables. So a yield is refused while the
+running context is lent, or while a parameter is lent: the caller could
+have given it what the body uses. A local of the function or the iterator,
+lent, is safe: the body can't reach it.
+
+    cannot yield while the context object is lent (12:7): the loop's body
+    could use it
+    cannot yield while O is lent (12:7): the loop's body could use it
+
+A function that an iterator calls can yield too, for the iterator. So a
+call made while the running context is lent, or while a parameter is lent,
+is noted the same way. That is a lend to a parser, to a loop, or to a parse
+whose item makes the call: the yield would run the body between two of the
+parse's sends. Each block notes whether it yields
+(`CodeBlock::yields`), and the pass after compiling closes that over the
+functions it calls, but not over the iterators, whose yields go to their own
+loops. It refuses a noted call of a function that can yield:
+
+    cannot call f while O is lent (12:7): f can yield to a loop's body,
+    which could use it
+
+Otherwise, outside code needs no such note: a function can reach a context
+object only through its parameters, which the caller can't give it while
+the object is lent.
 
 ### Arguments and iterators (11)
 
@@ -249,6 +271,35 @@ iterator's argument is lent from the call to the end of its loop
 (`compileForIter()`, around `compileForIterBody()`), since the loop's body
 runs while the iterator is suspended.
 
+But the function lends a parameter as if nothing else reached its object.
+So at a call of a function or an iterator (`checkContextArgs()`), two
+arguments of a context type can't have one root: `C` and `C`, `C` and
+`C->Sub`, or `this` and a context variable. Nor can an argument whose root
+is the running context go to a function or an iterator that names the
+context: the function could lend its parameter and use the variable by
+name. That call is noted (`CodeBlock::contextArgs`), and refused once
+`namesContext` is closed over the calls:
+
+    cannot give f two arguments that C reaches: it could lend one and use
+    the other
+    cannot give Sub to f: f uses the context's variables, which reach the
+    same object
+
+A parser carries its context object too. An argument after a context
+argument can take that argument's object away, as
+`f( C, new parser<ctx::start>( C ) )` does, directly or through a function
+that returns the parser. Then the function gets the object twice, as its
+parameter and in its parser. So once the arguments are made
+(`checkContextArgsKept()`, after `evaluateArgs()`, and before an
+iterator's arguments are lent to its loop), the root of each context
+argument must not have moved:
+
+    cannot give f C: another argument takes it with the parser made at
+    12:7
+
+Nothing else a context object holds can be an argument through a root,
+since it can't be taken out of the object until loans ([#773]).
+
 ### Branches and loops
 
 Nothing saves compiler state across a branch today, so this adds it:
@@ -256,13 +307,13 @@ Nothing saves compiler state across a branch today, so this adds it:
 - **if and else** (`IfType`, which `else if`, `switch` and `require` compile
   to): the state is copied before the then-list, kept after it, put back for
   the else part, and the two are merged. A root is lent or moved after the
-  `if` if it is on either side, and a parser variable is finished only if it
-  is on both. A `P` finished on one side only can't be sent to, and doesn't
-  give its root back. Entries for variables declared in a branch go with
-  the branch's statement list. The loader records the scope that each
-  nested statement list declares its variables in on the statement that
-  owns the list (`LangStmt::scope`), and `compileStmtList()` drops the
-  entries of that scope's variables at the list's end.
+  `if` if it is on either side, and a parser variable finished on either
+  side is finished after it. A `P` finished on one side only can't be sent
+  to, and doesn't give its root back. Entries for variables declared in a
+  branch go with the branch's statement list. The loader records the scope
+  that each nested statement list declares its variables in on the
+  statement that owns the list (`LangStmt::scope`), and `compileStmtList()`
+  drops the entries of that scope's variables at the list's end.
 - **Loops** (`compileLoopBody()`, and a `while` loop's condition): at the
   end of the body, what the body lent, moved or finished of what is outside
   the loop must be as it was at the start, or the next pass would use what
@@ -275,8 +326,14 @@ Nothing saves compiler state across a branch today, so this adds it:
 
   A loan that ended in the body is checked the same way.
 
+  What the body gives back doesn't count after the loop, which can end
+  before the body runs, or at a `break`. A loop leaves the state its test
+  left (a `for` loop, the state its body starts from), merged with the
+  state at each `break` (`Compiler::breakOwns`, kept as `breakJumps` is),
+  less what the loop's own variables held (`leaveLoop()`).
+
 `return`, `break` and `exit` don't end a path. A branch that ends with one
-still merges.
+still merges, and the state at a `break` goes to the end of its loop too.
 
 ## What goes in (12)
 
@@ -342,9 +399,9 @@ parsers run, and refuses there every change of a global and every take out
 of one. A second walk, the same way, starts from every type defined in a
 context, and refuses there only what crosses the fence (13): a take out of a
 global, and a change that puts a reference value into one, an assignment or
-a call such as `push_tail` given one. `GlobalUse` notes which changes put a
-reference value in. The errors are #714's, saying
-`in an action of a parse given a context` in place of
+a call such as `push_tail` given one, or a stream sent to a parser it holds.
+`GlobalUse` notes which changes put a reference value in. The errors are
+#714's, saying `in an action of a parse given a context` in place of
 `in an action of a restartable parser`.
 
 ## Choices
@@ -369,7 +426,8 @@ reference value in. The errors are #714's, saying
   - `return`, `break` and `exit` don't end a path.
   - A parse's first item can't use the object, though nothing has been sent
     when it runs.
-  - A function argument isn't lent: only the parameter can't move.
+  - A function argument isn't lent: only the parameter can't move, and two
+    arguments can't reach one object.
   - A loan given to a function that keeps anything got from it is refused,
     even if the function keeps it in the same object.
 - Not taken: a parser made with its context, owning it: a language change,
@@ -421,8 +479,11 @@ In `test/colm.d`.
   refusal. A run case each for what is new: a change and a second parse
   after a parse, an object back after `finish()`, a unique local moved in,
   and a loan read after its parse.
-- **The cases.** [#771] added `ctxown1`–`ctxown22`, one refusal each, and
+- **The cases.** [#771] added `ctxown1`–`ctxown42`, one refusal each, and
   the run cases `ctxlend1`–`ctxlend3`, the last [#757]'s programs.
+  `ctxown28`–`ctxown42` share `ctxpush.lmi`. `argcount1` and `argcount2`
+  give a call more arguments than it has parameters, which the argument
+  check leaves for `evaluateArgs()` to report.
   `ctxhold5`'s runs became `ctxhold5`, `ctxhold10` and `ctxhold11` (refused),
   `ctxhold12` and `ctxhold13`.
 

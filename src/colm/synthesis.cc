@@ -592,7 +592,27 @@ void Compiler::addOwn( ObjectField *var, Own::Kind kind, const InputLoc &loc,
 	own.loc = loc;
 	own.parser = parser;
 	own.field = false;
+	own.depth = loopDepth;
 	owns.append( own );
+}
+
+/* The local is unique here, so it moves into a context object. One made
+ * unique outside the loop being compiled isn't, in the loop's body, which
+ * runs again. */
+bool Compiler::uniqueHere( ObjectField *var )
+{
+	Own *own = findOwn( var );
+	return own != 0 && own->kind == Own::Unique && own->depth == loopDepth;
+}
+
+/* What the local holds can be reached some other way now: it was used as a
+ * value, something was taken out of it, or something held elsewhere went
+ * into it. */
+void Compiler::endUnique( ObjectField *var )
+{
+	Own *own = findOwn( var );
+	if ( own != 0 && own->kind == Own::Unique && throwaway == 0 )
+		removeOwn( var );
 }
 
 /* A root is lent to the parser variable. */
@@ -623,10 +643,30 @@ static bool sameOwn( const Compiler::Own &a, const Compiler::Own &b )
 
 /* After an if, what either side did holds: a root lent or moved on either
  * side is lent or moved, and a parser finished on either can't be sent to,
- * and gives back only what both sides gave back. */
+ * and gives back only what both sides gave back. A local is unique only if
+ * it is on both sides. */
 void Compiler::mergeOwns( const Vector<Own> &other )
 {
+	for ( int i = owns.length() - 1; i >= 0; i-- ) {
+		if ( owns[i].kind != Own::Unique )
+			continue;
+
+		bool both = false;
+		for ( int j = 0; j < other.length(); j++ ) {
+			if ( other[j].var == owns[i].var && other[j].kind == Own::Unique ) {
+				both = true;
+				if ( other[j].depth < owns[i].depth )
+					owns[i].depth = other[j].depth;
+			}
+		}
+		if ( !both )
+			owns.remove( i );
+	}
+
 	for ( int i = 0; i < other.length(); i++ ) {
+		if ( other[i].kind == Own::Unique )
+			continue;
+
 		Own *own = findOwn( other[i].var );
 		if ( own == 0 )
 			owns.append( other[i] );
@@ -651,12 +691,44 @@ static void ownPlace( std::ostream &out, const InputLoc &loc )
 	out << loc.line << ":" << loc.col;
 }
 
+/* The variable is declared in scope, or, if within, in a scope inside it. */
+static bool declaredIn( ObjectField *var, NameScope *scope, bool within )
+{
+	for ( NameScope *s = var->scope; s != 0; s = within ? s->parentScope : 0 ) {
+		if ( s == scope )
+			return true;
+	}
+	return false;
+}
+
+/* The variables of a scope have ended: nothing can send to a parser one of
+ * them holds any more, and what they were lent is the code's again. */
+void Compiler::endScopeOwns( NameScope *scope, bool within )
+{
+	Vector<ObjectField*> ended;
+	for ( int i = 0; i < owns.length(); i++ ) {
+		Own &own = owns[i];
+		if ( own.var != 0 && declaredIn( own.var, scope, within ) )
+			ended.append( own.var );
+		if ( own.kind == Own::LentToParser && declaredIn( own.parser, scope, within ) )
+			ended.append( own.parser );
+	}
+	for ( int i = 0; i < ended.length(); i++ ) {
+		releaseParser( ended[i] );
+		removeOwn( ended[i] );
+	}
+}
+
 /* A loop's body runs again after its end: what it lends, moves or finishes
- * of what is outside it can't be as the next pass expects. */
+ * of what is outside it can't be as the next pass expects. A local unique at
+ * the end is no hazard: one unique before the loop doesn't move in it. */
 void Compiler::checkLoopOwns( const Vector<Own> &start, const InputLoc &loopLoc )
 {
 	for ( int i = 0; i < owns.length(); i++ ) {
 		const Own &own = owns[i];
+		if ( own.kind == Own::Unique )
+			continue;
+
 		bool same = false;
 		for ( int j = 0; j < start.length(); j++ ) {
 			if ( sameOwn( own, start[j] ) )
@@ -683,7 +755,43 @@ void Compiler::checkLoopOwns( const Vector<Own> &start, const InputLoc &loopLoc 
 				ownPlace( out, own.loc );
 				out << "), and the next pass can't send to it" << endp;
 				break;
+			case Own::Unique:
+				break;
 		}
+	}
+}
+
+/* A loop ends when its test fails, which can be before the body runs, or at a
+ * break. So what follows it starts from the state the test left, merged with
+ * the state at each break, less what the loop's own variables held. What the
+ * end of the body left adds nothing: checkLoopOwns() refused that. But a
+ * local is unique after the loop only if the body, at its end, left it so. */
+void Compiler::leaveLoop( const Vector<Own> &test, const Vector<Own> &end,
+		NameScope *scope )
+{
+	Vector< Vector<Own> > breaks = breakOwns;
+	owns = test;
+	for ( int b = 0; b < breaks.length(); b++ ) {
+		Vector<Own> after = owns;
+		owns = breaks[b];
+		if ( scope != 0 )
+			endScopeOwns( scope, true );
+		Vector<Own> atBreak = owns;
+		owns = after;
+		mergeOwns( atBreak );
+	}
+
+	for ( int i = owns.length() - 1; i >= 0; i-- ) {
+		if ( owns[i].kind != Own::Unique )
+			continue;
+
+		bool kept = false;
+		for ( int j = 0; j < end.length(); j++ ) {
+			if ( end[j].var == owns[i].var && end[j].kind == Own::Unique )
+				kept = true;
+		}
+		if ( !kept )
+			owns.remove( i );
 	}
 }
 
@@ -796,6 +904,19 @@ static bool heldRef( Compiler *pd, UniqueType *ut )
 	return ctxHeldRef( ut ) || sharesRef( pd, ut );
 }
 
+/* An argument of a call that heldRef() counts. A built-in's arguments are
+ * values, whose types evaluateArgs() keeps. */
+static bool argHeldRef( Compiler *pd, CallArgVect *args )
+{
+	if ( args == 0 )
+		return false;
+	for ( CallArgVect::Iter pe = *args; pe.lte(); pe++ ) {
+		if ( (*pe)->exprUT != 0 && heldRef( pd, (*pe)->exprUT ) )
+			return true;
+	}
+	return false;
+}
+
 /* A for loop reads what it goes over in place if it is named, and the loop's
  * values aren't what could be changed. */
 static bool forInPlace( Compiler *pd, UniqueType *searchUT, CallArgVect *args )
@@ -862,7 +983,8 @@ bool LangVarRef::ownRoot( Compiler *pd, ObjectField *&root ) const
 }
 
 /* A use of a root that is lent or moved: see the ownership state in
- * doc/colm/design/context-ownership-design.md. */
+ * doc/colm/design/context-ownership-design.md. A unique local is the code's
+ * to use. */
 void LangVarRef::checkOwnedUse( Compiler *pd ) const
 {
 	ObjectField *root;
@@ -873,7 +995,8 @@ void LangVarRef::checkOwnedUse( Compiler *pd ) const
 		pd->curBlock->namesContext = true;
 
 	Compiler::Own *own = pd->findOwn( root );
-	if ( own == 0 || own->kind == Compiler::Own::Finished )
+	if ( own == 0 || own->kind == Compiler::Own::Finished ||
+			own->kind == Compiler::Own::Unique )
 		return;
 
 	const String &use = qual->length() > 0 ? qual->data[0].data : name;
@@ -907,6 +1030,7 @@ void LangVarRef::checkOwnedUse( Compiler *pd ) const
 			out << endp;
 			break;
 		case Compiler::Own::Finished:
+		case Compiler::Own::Unique:
 			break;
 	}
 }
@@ -949,9 +1073,10 @@ bool LangVarRef::isGlobalRef( Compiler *pd ) const
 /* In revert code, a change to what a global holds, or a value taken out of
  * a global that code holding it could change, is kept with the block being
  * compiled. Compiler::checkRestartable() refuses it if a restartable parser
- * runs the block: see doc/colm/design/global-change-design.md. */
+ * runs the block, and a take, or a change that puts a reference value in, if
+ * a parse given a context does: see doc/colm/design/global-change-design.md. */
 void LangVarRef::noteGlobalUse( Compiler *pd, GlobalUse::Kind kind,
-		const String &what ) const
+		const String &what, bool putsRef ) const
 {
 	if ( !pd->revertOn || pd->curBlock == 0 || !isGlobalRef( pd ) )
 		return;
@@ -967,15 +1092,18 @@ void LangVarRef::noteGlobalUse( Compiler *pd, GlobalUse::Kind kind,
 	use.loc = qual->length() > 0 ? qual->data[0].loc : loc;
 	use.global = root->qual->length() > 0 ? root->qual->data[0].data : root->name;
 	use.what = what;
+	use.putsRef = putsRef;
 	pd->curBlock->globalUses.append( use );
 }
 
 /* What goes into a context object through a context reference: a new object,
- * nil, or something read through the same root. Anything else could be held
- * elsewhere too, and changed from there while a parser the object is lent to
- * can back up. A tree that shares such a value is never new: a cons or a
- * parse can put into it what is held elsewhere. So the object gets one from
- * its parse's actions. */
+ * nil, something read through the same root, or a unique local, which moves.
+ * Anything else could be held elsewhere too, and changed from there while a
+ * parser the object is lent to can back up. A tree that shares such a value
+ * is never new: a cons or a parse can put into it what is held elsewhere. So
+ * the object gets one from its parse's actions. What goes into a unique local
+ * is checked the same way, but only ends it: nothing moves into a local, nor
+ * is refused. */
 static UniqueType *evaluateSetupValue( Compiler *pd, CodeVect &code, LangExpr *expr )
 {
 	if ( !pd->ctxStore )
@@ -983,22 +1111,39 @@ static UniqueType *evaluateSetupValue( Compiler *pd, CodeVect &code, LangExpr *e
 
 	ObjectField *root = pd->ctxStoreRoot;
 	String name = pd->ctxStoreName;
+	bool intoUnique = pd->ctxStoreUnique;
 	pd->ctxStore = false;
+	pd->ctxStoreUnique = false;
 
 	LangTerm *term = expr->type == LangExpr::TermType ? expr->term : 0;
 	bool fresh = term != 0 && ( term->type == LangTerm::NewType ||
 			term->type == LangTerm::NilType );
 	bool through = false;
 	ObjectField *valueRoot;
+	ObjectField *moving = 0;
 	if ( term != 0 && term->type == LangTerm::VarRefType &&
 			term->varRef->ownRoot( pd, valueRoot ) )
+	{
 		through = valueRoot == root;
+
+		/* Found before the evaluate, which ends it as a use as a value. */
+		if ( !intoUnique && term->varRef->qual->length() == 0 && valueRoot != 0 &&
+				pd->uniqueHere( valueRoot ) )
+			moving = valueRoot;
+	}
 
 	pd->ctxValueInPlace = through;
 	UniqueType *ut = expr->evaluate( pd, code );
 	pd->ctxValueInPlace = false;
 
-	if ( sharesRef( pd, ut ) && !fresh && !through ) {
+	if ( moving != 0 && pd->throwaway == 0 )
+		pd->addOwn( moving, Compiler::Own::Moved, term->varRef->loc );
+
+	if ( intoUnique ) {
+		if ( heldRef( pd, ut ) && !fresh && !through )
+			pd->endUnique( root );
+	}
+	else if ( sharesRef( pd, ut ) && !fresh && !through ) {
 		const InputLoc &loc = term != 0 ? term->loc : expr->loc;
 		error(loc) << "only nil or what " << name << " holds can go into " <<
 				name << ": " << article( ut->langEl->xmlTag ) <<
@@ -1006,27 +1151,40 @@ static UniqueType *evaluateSetupValue( Compiler *pd, CodeVect &code, LangExpr *e
 				"stream or struct" << endp;
 	}
 
-	if ( ctxHeldRef( ut ) && !fresh && !through ) {
+	if ( !intoUnique && ctxHeldRef( ut ) && !fresh && !through && moving == 0 ) {
 		const InputLoc &loc = term != 0 ? term->loc : expr->loc;
-		error(loc) << "only a new object, nil or what " << name <<
-				" holds can go into " << name << endp;
+		error(loc) << "only a new object, nil, what " << name <<
+				" holds or a variable used only through -> since its new "
+				"can go into " << name << endp;
 	}
 
 	pd->ctxStore = true;
 	pd->ctxStoreRoot = root;
 	pd->ctxStoreName = name;
+	pd->ctxStoreUnique = intoUnique;
 	return ut;
 }
 
-/* A store through lookup goes into a context object: note it for
- * evaluateSetupValue(). */
+/* A store through lookup goes into a context object, or into a unique local:
+ * note it for evaluateSetupValue(). A context type is a field only of a
+ * context, so a store through a local that isn't one never reaches one. */
 static void setCtxStore( Compiler *pd, const LangVarRef *varRef,
 		const VarRefLookup &lookup )
 {
 	pd->ctxStore = false;
+	pd->ctxStoreUnique = false;
+	ObjectField *root = 0;
 	if ( lookup.firstCtxPart >= 0 && varRef->ownRoot( pd, pd->ctxStoreRoot ) ) {
 		pd->ctxStore = true;
 		pd->ctxStoreName = varRef->qual->data[lookup.firstCtxPart].data;
+	}
+	else if ( varRef->qual->length() > 0 && varRef->ownRoot( pd, root ) && root != 0 ) {
+		Compiler::Own *own = pd->findOwn( root );
+		if ( own != 0 && own->kind == Compiler::Own::Unique ) {
+			pd->ctxStore = true;
+			pd->ctxStoreUnique = true;
+			pd->ctxStoreRoot = root;
+		}
 	}
 }
 
@@ -1338,6 +1496,19 @@ static void parserValueUse( Compiler *pd, ObjectField *var, const InputLoc &loc 
 	}
 }
 
+/* A value that code holding it could change, read out of a unique local
+ * other than in place, is held in two places: the local isn't unique any
+ * more. These are the takes checkContextValue() refuses out of a context
+ * object. */
+static void uniqueTake( Compiler *pd, const LangVarRef *varRef, UniqueType *ut,
+		bool inPlace )
+{
+	ObjectField *root;
+	if ( varRef->qual->length() > 0 && !inPlace && heldRef( pd, ut ) &&
+			varRef->ownRoot( pd, root ) && root != 0 )
+		pd->endUnique( root );
+}
+
 UniqueType *LangVarRef::evaluate( Compiler *pd, CodeVect &code, bool forWriting ) const
 {
 	bool inPlace = pd->ctxValueInPlace;
@@ -1360,12 +1531,17 @@ UniqueType *LangVarRef::evaluate( Compiler *pd, CodeVect &code, bool forWriting 
 			lookup.objField, forWriting, false );
 
 	checkContextValue( pd, lookup, ut, inPlace );
+	uniqueTake( pd, this, ut, inPlace );
 
 	if ( !inPlace && pd->revertOn && heldRef( pd, ut ) )
 		noteGlobalUse( pd, GlobalUse::Take, qual->length() > 0 ? name : String() );
 
 	if ( qual->length() == 0 && !sendTarget && isLocalRef() )
 		parserValueUse( pd, lookup.objField, loc );
+
+	/* A local used as a value can go anywhere: it isn't unique any more. */
+	if ( qual->length() == 0 && !inPlace && isLocalRef() )
+		pd->endUnique( lookup.objField );
 
 	return ut;
 }
@@ -1804,6 +1980,7 @@ ObjectField **LangVarRef::evaluateArgs( Compiler *pd, CodeVect &code,
 		}
 		else {
 			UniqueType *exprUT = evaluateSetupValue( pd, code, expression );
+			(*pe)->exprUT = exprUT;
 			// pd->unwindCode.remove( 0, 1 );
 
 			/* A token action pushes onto its own parser's input, through
@@ -2024,6 +2201,108 @@ void LangVarRef::popRefQuals( Compiler *pd, CodeVect &code,
 }
 
 
+/* A call of func is made while the running context is lent, or, for a
+ * function, while a parameter is lent. checkLentCalls() refuses
+ * it once all the code is compiled if func names the context, or can yield
+ * to a loop's body, which could use what is lent. */
+static void noteLentCall( Compiler *pd, Function *func, const InputLoc &loc )
+{
+	if ( func == 0 || !pd->revertOn || pd->curBlock == 0 )
+		return;
+
+	for ( int i = 0; i < pd->owns.length(); i++ ) {
+		Compiler::Own &own = pd->owns[i];
+		bool lent = own.kind == Compiler::Own::LentToParse ||
+				own.kind == Compiler::Own::LentToParser ||
+				own.kind == Compiler::Own::LentToLoop;
+		bool running = own.var == 0 && lent;
+		bool param = own.var != 0 && own.var->isParam() && lent && !func->isUserIter;
+		if ( running || param ) {
+			CodeBlock::LentCall call;
+			call.func = func;
+			call.loc = loc;
+			call.lentLoc = own.loc;
+			call.running = running;
+			call.what = running ? String( "the context object" ) : own.var->name;
+			pd->curBlock->lentCalls.append( call );
+		}
+	}
+}
+
+/* A function lends a parameter as if nothing else reached its object, so
+ * two of the arguments of a context type can't reach one object: C and C,
+ * or C and C->Sub. An argument that the running context reaches can't go to
+ * a function that names the context, which checkLentCalls() finds. The
+ * arguments of a context type that a variable reaches go in ctxArgs, for
+ * checkContextArgsKept(). An argument past the parameters is left to
+ * evaluateArgs(), which says the count is wrong. */
+static void checkContextArgs( Compiler *pd, Function *func, UniqueType **paramUTs,
+		long numParams, CallArgVect *args, Vector<LangVarRef*> &ctxArgs )
+{
+	if ( func == 0 || args == 0 )
+		return;
+
+	Vector<ObjectField*> roots;
+	for ( int a = 0; a < args->length() && a < numParams; a++ ) {
+		UniqueType *paramUT = paramUTs[a];
+		LangExpr *argExpr = args->data[a]->expr;
+		ObjectField *root;
+		if ( paramUT->typeId != TYPE_STRUCT || !paramUT->structEl->structDef->isContext ||
+				argExpr->type != LangExpr::TermType ||
+				argExpr->term->type != LangTerm::VarRefType ||
+				!argExpr->term->varRef->ownRoot( pd, root ) )
+			continue;
+
+		LangVarRef *argRef = argExpr->term->varRef;
+		ctxArgs.append( argRef );
+		for ( int r = 0; r < roots.length(); r++ ) {
+			if ( roots[r] == root ) {
+				error(argRef->loc) << "cannot give " << func->name <<
+						" two arguments that " << ( root == 0 ?
+						String( "the context object" ) : root->name ) <<
+						" reaches: it could lend one and use the other" << endp;
+			}
+		}
+		roots.append( root );
+
+		if ( root == 0 && pd->revertOn && pd->curBlock != 0 ) {
+			CodeBlock::ContextArg arg;
+			arg.func = func;
+			arg.loc = argRef->loc;
+			arg.arg = argRef->qual->length() > 0 ? argRef->qual->data[0].data :
+					argRef->name;
+			pd->curBlock->contextArgs.append( arg );
+		}
+	}
+}
+
+/* An argument after one of a context type can take its object away, as
+ * new parser<T>( C ) does, so that the function gets the object twice: as
+ * the parameter, and in the parser. Once the arguments are made, the object
+ * each of ctxArgs gave must still be where it was. */
+static void checkContextArgsKept( Compiler *pd, Function *func,
+		const Vector<LangVarRef*> &ctxArgs )
+{
+	for ( int a = 0; a < ctxArgs.length(); a++ ) {
+		ObjectField *root;
+		ctxArgs[a]->ownRoot( pd, root );
+		Compiler::Own *own = pd->findOwn( root );
+		if ( own == 0 || root == 0 )
+			continue;
+
+		if ( own->kind == Compiler::Own::Moved ||
+				own->kind == Compiler::Own::MovedWithParser )
+		{
+			std::ostream &out = error(ctxArgs[a]->loc) << "cannot give " <<
+					func->name << " " << root->name << ": another argument " <<
+					( own->kind == Compiler::Own::Moved ? "moves it at " :
+					"takes it with the parser made at " );
+			ownPlace( out, own->loc );
+			out << endp;
+		}
+	}
+}
+
 UniqueType *LangVarRef::evaluateCall( Compiler *pd, CodeVect &code, CallArgVect *args ) 
 {
 	/* Evaluate the object. */
@@ -2087,16 +2366,10 @@ UniqueType *LangVarRef::evaluateCall( Compiler *pd, CodeVect &code, CallArgVect 
 		}
 	}
 
-	/* A call made while the running context is lent can't be of a function
-	 * that names the context, which checkLentCalls() finds. */
-	Compiler::Own *running = pd->findOwn( 0 );
-	if ( func != 0 && running != 0 && pd->revertOn && pd->curBlock != 0 ) {
-		CodeBlock::LentCall call;
-		call.func = func;
-		call.loc = loc;
-		call.lentLoc = running->loc;
-		pd->curBlock->lentCalls.append( call );
-	}
+	noteLentCall( pd, func, loc );
+	Vector<LangVarRef*> ctxArgs;
+	checkContextArgs( pd, func, lookup.objMethod->paramUTs,
+			lookup.objMethod->numParams, args, ctxArgs );
 
 	/* Evaluate and push the arguments. A change through a context reference
 	 * puts them into the object. */
@@ -2104,6 +2377,7 @@ UniqueType *LangVarRef::evaluateCall( Compiler *pd, CodeVect &code, CallArgVect 
 		setCtxStore( pd, this, lookup );
 	ObjectField **paramRefs = evaluateArgs( pd, code, lookup, args );
 	pd->ctxStore = false;
+	checkContextArgsKept( pd, func, ctxArgs );
 
 	/* The instruction of a built-in or a host function takes its arguments.
 	 * What popRefQuals() pops after it lies under no call. */
@@ -2111,11 +2385,13 @@ UniqueType *LangVarRef::evaluateCall( Compiler *pd, CodeVect &code, CallArgVect 
 		popExprWords( pd, words );
 
 	checkContextValue( pd, lookup, lookup.uniqueType, false );
+	uniqueTake( pd, this, lookup.uniqueType, false );
 
-	/* A call on what a global holds. */
+	/* A call on what a global holds. A change given a reference value puts
+	 * it in, as push_tail and insert do. */
 	if ( qual->length() > 0 ) {
 		if ( change )
-			noteGlobalUse( pd, GlobalUse::Change, String() );
+			noteGlobalUse( pd, GlobalUse::Change, String(), argHeldRef( pd, args ) );
 		if ( pd->revertOn && heldRef( pd, lookup.uniqueType ) )
 			noteGlobalUse( pd, GlobalUse::Take, "what " + name + " gives" );
 	}
@@ -2254,6 +2530,10 @@ void LangTerm::evaluateCapture( Compiler *pd, CodeVect &code, UniqueType *valUt 
 	if ( varRef != 0 ) {
 		/* Get the type of the variable being assigned to. */
 		VarRefLookup lookup = varRef->lookupField( pd );
+
+		/* What the capture holds goes where the term goes too. */
+		if ( varRef->qual->length() == 0 && varRef->isLocalRef() )
+			pd->endUnique( lookup.objField );
 
 		/* Need a copy of the tree. */
 		code.append( lookup.uniqueType->tree() ? IN_DUP_TREE : IN_DUP_VAL );
@@ -3012,8 +3292,11 @@ void LangTerm::evaluateSendStream( Compiler *pd, CodeVect &code ) const
 	popExprWords( pd, words );
 }
 
-void LangTerm::evaluateSendParser( Compiler *pd, CodeVect &code, bool strings ) const
+/* Gives whether a stream was sent: the parser's input holds it. */
+bool LangTerm::evaluateSendParser( Compiler *pd, CodeVect &code, bool strings ) const
 {
+	bool sentStream = false;
+
 	/* A send changes the parser. Sending to a parser variable isn't a use of
 	 * it as a value. */
 	pd->ctxValueInPlace = true;
@@ -3087,8 +3370,10 @@ void LangTerm::evaluateSendParser( Compiler *pd, CodeVect &code, bool strings ) 
 							"send its text" );
 				}
 
-				if ( ut == pd->uniqueTypeStream )
+				if ( ut == pd->uniqueTypeStream ) {
 					isStream = true;
+					sentStream = true;
+				}
 
 				if ( item->trim == ConsItem::TrimYes )
 					trim = TRIM_YES;
@@ -3123,14 +3408,16 @@ void LangTerm::evaluateSendParser( Compiler *pd, CodeVect &code, bool strings ) 
 
 	/* The parser is the send's value. */
 	popExprWords( pd, words );
+	return sentStream;
 }
 
-/* A send to a parser runs its actions. */
-void LangTerm::checkSendChange( Compiler *pd, UniqueType *varUt ) const
+/* A send to a parser runs its actions, and a stream sent to it, which its
+ * input then holds, puts a reference value in. */
+void LangTerm::checkSendChange( Compiler *pd, UniqueType *varUt, bool putsRef ) const
 {
 	/* What is sent to a stream isn't undone. */
 	if ( varUt->parser() ) {
-		varRef->noteGlobalUse( pd, GlobalUse::Change, String() );
+		varRef->noteGlobalUse( pd, GlobalUse::Change, String(), putsRef );
 		pd->countOtherCode();
 	}
 }
@@ -3142,8 +3429,10 @@ void LangTerm::sendFinish( Compiler *pd, bool dropped ) const
 	if ( varRef->qual->length() > 0 || !varRef->isLocalRef() )
 		return;
 	ObjectField *var = varRef->scope->findField( varRef->name );
-	if ( var != 0 && !dropped )
+	if ( var != 0 && !dropped ) {
 		parserValueUse( pd, var, varRef->loc );
+		pd->endUnique( var );
+	}
 	if ( !eof )
 		return;
 	if ( var != 0 && pd->lentToParser( var ) && pd->throwaway == 0 ) {
@@ -3171,6 +3460,7 @@ void LangTerm::checkSendTarget( Compiler *pd ) const
 UniqueType *LangTerm::evaluateSend( Compiler *pd, CodeVect &code ) const
 {
 	UniqueType *varUt = varRef->lookup( pd );
+	bool sentStream = false;
 
 	if ( varUt == pd->uniqueTypeStream )
 		evaluateSendStream( pd, code );
@@ -3180,13 +3470,13 @@ UniqueType *LangTerm::evaluateSend( Compiler *pd, CodeVect &code ) const
 		bool dropped = pd->sendDropped;
 		pd->sendDropped = false;
 		checkSendTarget( pd );
-		evaluateSendParser( pd, code, true );
+		sentStream = evaluateSendParser( pd, code, true );
 		sendFinish( pd, dropped );
 	}
 	else
 		error(loc) << "can only send to parsers and streams" << endl;
 
-	checkSendChange( pd, varUt );
+	checkSendChange( pd, varUt, sentStream );
 	return varUt;
 }
 
@@ -3194,18 +3484,19 @@ UniqueType *LangTerm::evaluateSend( Compiler *pd, CodeVect &code ) const
 UniqueType *LangTerm::evaluateSendTree( Compiler *pd, CodeVect &code ) const
 {
 	UniqueType *varUt = varRef->lookup( pd );
+	bool sentStream = false;
 
 	if ( varUt->parser() ) {
 		bool dropped = pd->sendDropped;
 		pd->sendDropped = false;
 		checkSendTarget( pd );
-		evaluateSendParser( pd, code, false );
+		sentStream = evaluateSendParser( pd, code, false );
 		sendFinish( pd, dropped );
 	}
 	else
 		error(loc) << "can only send_tree to parsers" << endl;
 
-	checkSendChange( pd, varUt );
+	checkSendChange( pd, varUt, sentStream );
 	return varUt;
 }
 
@@ -3747,7 +4038,7 @@ void LangVarRef::assignValue( Compiler *pd, CodeVect &code,
 	if ( lookup.objField->isConst )
 		error(loc) << "field \"" << name << "\" is const" << endp;
 
-	noteGlobalUse( pd, GlobalUse::Change, String() );
+	noteGlobalUse( pd, GlobalUse::Change, String(), heldRef( pd, exprUT ) );
 
 	/* A context variable named alone is a field of the running context. A
 	 * local or a parameter given another object isn't used. */
@@ -3902,21 +4193,8 @@ static void compileStmtList( Compiler *pd, CodeVect &code, StmtList *stmtList,
 	for ( StmtList::Iter stmt = *stmtList; stmt.lte(); stmt++ )
 		stmt->compile( pd, code );
 
-	if ( scope == 0 )
-		return;
-
-	Vector<ObjectField*> ended;
-	for ( int i = 0; i < pd->owns.length(); i++ ) {
-		Compiler::Own &own = pd->owns[i];
-		if ( own.var != 0 && own.var->scope == scope )
-			ended.append( own.var );
-		if ( own.kind == Compiler::Own::LentToParser && own.parser->scope == scope )
-			ended.append( own.parser );
-	}
-	for ( int i = 0; i < ended.length(); i++ ) {
-		pd->releaseParser( ended[i] );
-		pd->removeOwn( ended[i] );
-	}
+	if ( scope != 0 )
+		pd->endScopeOwns( scope, false );
 }
 
 /* A loop's body runs again after its end. What is outside the loop must be
@@ -3965,11 +4243,17 @@ void LangStmt::compileForIterBody( Compiler *pd,
 	 * expression lie on what this loop's iterator left. */
 	LongVect outerBreaks = pd->breakJumps;
 	pd->breakJumps.empty();
+	Vector< Vector<Compiler::Own> > outerBreakOwns = pd->breakOwns;
+	pd->breakOwns.empty();
 	ObjectField *outerLoop = pd->unwindLoop;
 	pd->unwindLoop = objField;
 
+	/* The loop ends at the advance, before the body, or at a break. */
 	Vector<Compiler::Own> start = pd->owns;
 	compileLoopBody( pd, code, stmtList, scope, start, loc );
+	Vector<Compiler::Own> end = pd->owns;
+	pd->leaveLoop( start, end, scope );
+	pd->breakOwns = outerBreakOwns;
 
 	pd->unwindLoop = outerLoop;
 	pd->unwindCode.remove( 0, pd->unwindCode.length() - lcLen );
@@ -4075,15 +4359,10 @@ void LangStmt::compileForIter( Compiler *pd, CodeVect &code ) const
 	if ( func != 0 )
 		pd->countOtherCode();
 
-	/* A call made while the running context is lent. */
-	Compiler::Own *running = pd->findOwn( 0 );
-	if ( func != 0 && running != 0 && pd->revertOn && pd->curBlock != 0 ) {
-		CodeBlock::LentCall call;
-		call.func = func;
-		call.loc = iterCall->langTerm->varRef->loc;
-		call.lentLoc = running->loc;
-		pd->curBlock->lentCalls.append( call );
-	}
+	noteLentCall( pd, func, iterCall->langTerm->varRef->loc );
+	Vector<LangVarRef*> ctxArgs;
+	checkContextArgs( pd, func, lookup.objMethod->paramUTs,
+			lookup.objMethod->numParams, iterCall->langTerm->args, ctxArgs );
 
 	if ( func != 0 && pd->revertOn && pd->curBlock != 0 )
 		pd->curBlock->calls.append( func );
@@ -4093,6 +4372,19 @@ void LangStmt::compileForIter( Compiler *pd, CodeVect &code ) const
 	ObjectField **paramRefs = iterCall->langTerm->varRef->evaluateArgs(
 			pd, code, lookup, iterCall->langTerm->args );
 	pd->ctxValueInPlace = false;
+	checkContextArgsKept( pd, func, ctxArgs );
+
+	/* A loop over a list or a map whose values code holding them could
+	 * change takes each one out of it. The iterator walks it through a ref,
+	 * not as a value, so the local it starts at isn't unique any more. */
+	if ( iterImpl->useGenericId && !inPlace ) {
+		LangExpr *argExpr = iterCall->langTerm->args->data[0]->expr;
+		ObjectField *root;
+		if ( argExpr->type == LangExpr::TermType &&
+				argExpr->term->type == LangTerm::VarRefType &&
+				argExpr->term->varRef->ownRoot( pd, root ) && root != 0 )
+			pd->endUnique( root );
+	}
 
 	/* A tree iterator walks a tree. Its parameter is a ref<any>, which takes
 	 * any argument, so the argument is checked here. A loop that names no
@@ -4263,6 +4555,7 @@ void LangStmt::compileWhile( Compiler *pd, CodeVect &code ) const
 	long top = code.length();
 	Vector<Compiler::Own> start = pd->owns;
 	UniqueType *eut = expr->evaluate( pd, code );
+	Vector<Compiler::Own> test = pd->owns;
 
 	/* Jump past the while block if false. Note that we don't have the
 	 * distance yet. */
@@ -4271,11 +4564,17 @@ void LangStmt::compileWhile( Compiler *pd, CodeVect &code ) const
 	code.append( jinstr );
 	code.appendHalf( 0 );
 
-	/* Compute the while block. Its breaks are its own. */
+	/* Compute the while block. Its breaks are its own. The loop ends where
+	 * the test fails, or at a break. */
 	LongVect outerBreaks = pd->breakJumps;
 	pd->breakJumps.empty();
+	Vector< Vector<Compiler::Own> > outerBreakOwns = pd->breakOwns;
+	pd->breakOwns.empty();
 
 	compileLoopBody( pd, code, stmtList, scope, start, loc );
+	Vector<Compiler::Own> end = pd->owns;
+	pd->leaveLoop( test, end, scope );
+	pd->breakOwns = outerBreakOwns;
 
 	/* Jump back to the top to retest. */
 	long retestDist = code.length() - top + 3;
@@ -4308,6 +4607,19 @@ void LangStmt::compile( Compiler *pd, CodeVect &code ) const
 					expr->term->type == LangTerm::SendTreeType );
 			UniqueType *exprUt = expr->evaluate( pd, code );
 			pd->sendDropped = false;
+
+			/* A new that is the whole statement goes only into its
+			 * capture, a local that is unique. */
+			if ( expr->type == LangExpr::TermType &&
+					expr->term->type == LangTerm::NewType && expr->term->varRef != 0 &&
+					expr->term->varRef->qual->length() == 0 &&
+					expr->term->varRef->isLocalRef() && pd->throwaway == 0 )
+			{
+				ObjectField *var = expr->term->varRef->lookupField( pd ).objField;
+				if ( ctxHeldRef( var->typeRef->uniqueType ) )
+					pd->addOwn( var, Compiler::Own::Unique, expr->term->loc );
+			}
+
 			if ( exprUt->treeValue() )
 				code.append( IN_POP_TREE );
 			else
@@ -4424,6 +4736,13 @@ void LangStmt::compile( Compiler *pd, CodeVect &code ) const
 				pd->removeOwn( var );
 			}
 
+			/* A local given a new object, which nothing else holds, is
+			 * unique. */
+			if ( var != 0 && expr->type == LangExpr::TermType &&
+					expr->term->type == LangTerm::NewType && expr->term->varRef == 0 &&
+					ctxHeldRef( var->typeRef->uniqueType ) )
+				pd->addOwn( var, Compiler::Own::Unique, expr->term->loc );
+
 			if ( newParser && pd->newParserLent ) {
 				pd->addOwn( pd->newParserRoot, Compiler::Own::LentToParser,
 						pd->newParserLoc, var );
@@ -4493,7 +4812,9 @@ void LangStmt::compile( Compiler *pd, CodeVect &code ) const
 			if ( pd->loopDepth == 0 )
 				error(loc) << "break outside a loop" << endp;
 
+			/* The loop is left with what is lent or moved here. */
 			pd->breakJumps.append( code.length() );
+			pd->breakOwns.append( pd->owns );
 			code.append( IN_JMP );
 			code.appendHalf( 0 );
 			break;
@@ -4519,8 +4840,25 @@ void LangStmt::compile( Compiler *pd, CodeVect &code ) const
 					break;
 			}
 
-			/* A yield runs the loop's body. */
+			/* A yield runs the loop's body, which can use the running
+			 * context, and an object a parameter reaches. A local of this
+			 * function it can't reach. */
 			pd->countOtherCode();
+			if ( pd->revertOn && pd->curBlock != 0 )
+				pd->curBlock->yields = true;
+			for ( int i = 0; i < pd->owns.length(); i++ ) {
+				Compiler::Own &own = pd->owns[i];
+				bool lent = own.kind == Compiler::Own::LentToParse ||
+						own.kind == Compiler::Own::LentToParser ||
+						own.kind == Compiler::Own::LentToLoop;
+				if ( lent && ( own.var == 0 || own.var->isParam() ) ) {
+					std::ostream &out = error(loc) << "cannot yield while " <<
+							( own.var == 0 ? String( "the context object" ) : own.var->name ) <<
+							" is lent (";
+					ownPlace( out, own.loc );
+					out << "): the loop's body could use it" << endp;
+				}
+			}
 
 			/* take a reference and yield it. Immediately reset the referece. */
 			ObjectField *objField = varRef->preEvaluateRef( pd, code );
@@ -5232,26 +5570,41 @@ void Compiler::compileByteCode()
 	checkLentCalls();
 }
 
-/* A call made while the running context is lent, of a function or an
- * iterator that names the context, or calls one that does. */
-void Compiler::checkLentCalls()
+/* A function names the context, or yields, if it does so itself, or calls a
+ * function that does. A function's yield goes to the loop over the iterator
+ * that called it, so an iterator it calls doesn't yield for it. */
+static void closeOverCalls( FunctionList &functionList, bool CodeBlock::*flag,
+		bool throughIters )
 {
 	bool grew = true;
 	while ( grew ) {
 		grew = false;
 		for ( FunctionList::Iter func = functionList; func.lte(); func++ ) {
 			CodeBlock *block = func->codeBlock;
-			if ( block->namesContext )
+			if ( block->*flag )
 				continue;
 			for ( Vector<Function*>::Iter c = block->calls; c.lte(); c++ ) {
-				if ( (*c)->codeBlock != 0 && (*c)->codeBlock->namesContext ) {
-					block->namesContext = true;
+				if ( (*c)->codeBlock != 0 && ( throughIters || !(*c)->isUserIter ) &&
+						(*c)->codeBlock->*flag )
+				{
+					block->*flag = true;
 					grew = true;
 					break;
 				}
 			}
 		}
 	}
+}
+
+/* A call made while the running context is lent, of a function or an
+ * iterator that names the context, or calls one that does, or of a function
+ * that can yield to a loop's body, which could use what is lent. A call given
+ * an argument that the running context reaches, of a function that names the
+ * context. */
+void Compiler::checkLentCalls()
+{
+	closeOverCalls( functionList, &CodeBlock::namesContext, true );
+	closeOverCalls( functionList, &CodeBlock::yields, false );
 
 	Vector<CodeBlock*> blocks;
 	for ( FunctionList::Iter func = functionList; func.lte(); func++ )
@@ -5272,11 +5625,31 @@ void Compiler::checkLentCalls()
 	for ( int b = 0; b < blocks.length(); b++ ) {
 		for ( int c = 0; c < blocks[b]->lentCalls.length(); c++ ) {
 			CodeBlock::LentCall &call = blocks[b]->lentCalls[c];
-			if ( call.func->codeBlock != 0 && call.func->codeBlock->namesContext ) {
+			CodeBlock *callee = call.func->codeBlock;
+			if ( callee == 0 )
+				continue;
+
+			bool names = call.running && callee->namesContext;
+			bool yields = !call.func->isUserIter && callee->yields;
+			if ( names || yields ) {
 				std::ostream &out = error( call.loc ) << "cannot call " <<
-						call.func->name << " while the context object is lent (";
+						call.func->name << " while " << call.what << " is lent (";
 				ownPlace( out, call.lentLoc );
-				out << "): " << call.func->name << " uses the context's variables" << endp;
+				out << "): " << call.func->name;
+				if ( names )
+					out << " uses the context's variables" << endp;
+				else
+					out << " can yield to a loop's body, which could use it" << endp;
+			}
+		}
+
+		for ( int c = 0; c < blocks[b]->contextArgs.length(); c++ ) {
+			CodeBlock::ContextArg &arg = blocks[b]->contextArgs[c];
+			CodeBlock *callee = arg.func->codeBlock;
+			if ( callee != 0 && callee->namesContext ) {
+				error( arg.loc ) << "cannot give " << arg.arg << " to " << arg.func->name <<
+						": " << arg.func->name << " uses the context's variables, "
+						"which reach the same object" << endp;
 			}
 		}
 	}
@@ -5322,8 +5695,8 @@ void Compiler::checkRefCopies()
 	}
 }
 
-/* The types and the code blocks that restartable parsers reach, each queued
- * once. */
+/* The types and the code blocks that a walk reaches, each queued once: what
+ * restartable parsers run, or what parses given a context run. */
 struct RestartReach
 {
 	BstSet<LangEl*> typeSet;
@@ -5358,7 +5731,75 @@ struct RestartReach
 				type( lel );
 		}
 	}
+
+	/* What the types and blocks queued run, and what that runs, until
+	 * nothing more is queued. */
+	void walk( LelList &langEls )
+	{
+		long nextType = 0, nextBlock = 0;
+		while ( nextType < types.length() || nextBlock < blocks.length() ) {
+			while ( nextType < types.length() ) {
+				LangEl *lel = types[nextType++];
+
+				for ( LelProdList::Iter prod = lel->prodList; prod.lte(); prod++ ) {
+					block( prod->redBlock );
+					for ( ProdElList::Iter pel = *prod->prodElList; pel.lte(); pel++ )
+						type( pel->langEl );
+				}
+
+				block( lel->transBlock );
+				if ( lel->tokenDef != 0 )
+					lexBlock( langEls, lel->tokenDef->regionSet );
+			}
+
+			while ( nextBlock < blocks.length() ) {
+				CodeBlock *codeBlock = blocks[nextBlock++];
+
+				for ( Vector<Function*>::Iter func = codeBlock->calls; func.lte(); func++ )
+					block( (*func)->codeBlock );
+				for ( Vector<LangEl*>::Iter lel = codeBlock->parses; lel.lte(); lel++ )
+					type( *lel );
+			}
+		}
+	}
 };
+
+/* The first use of a global in a block that its rule refuses, as an action,
+ * or in func, if it is a function's or an iterator's. What a restartable
+ * parser runs can't change a global, or take a value out of one. What any
+ * other parse given a context runs can't take one out, or put a reference
+ * value in. */
+static void reportGlobalUses( CodeBlock *block, Function *func,
+		RestartReach &restart, RestartReach &context )
+{
+	if ( block == 0 )
+		return;
+
+	bool restartable = restart.blockSet.find( block ) != 0;
+	if ( !restartable && context.blockSet.find( block ) == 0 )
+		return;
+
+	for ( Vector<GlobalUse>::Iter use = block->globalUses; use.lte(); use++ ) {
+		if ( !restartable && use->kind == GlobalUse::Change && !use->putsRef )
+			continue;
+
+		std::ostream &out = error(use->loc) << "cannot ";
+		if ( use->kind == GlobalUse::Change )
+			out << "change " << use->global << ", a global, in ";
+		else if ( use->what.length() == 0 )
+			out << "take " << use->global << ", a global, out in ";
+		else
+			out << "take " << use->what << " out of " << use->global << ", a global, in ";
+
+		const char *parse = restartable ? "a restartable parser" :
+				"a parse given a context";
+		if ( func != 0 )
+			out << func->name << ", which an action of " << parse << " runs";
+		else
+			out << "an action of " << parse;
+		out << ": keep the data in a context" << endp;
+	}
+}
 
 /* A restartable parser is one the program can run its own code in while the
  * parser can still back up over its actions: one made with new parser, which
@@ -5369,80 +5810,38 @@ struct RestartReach
  * that could be changed through it. What it runs: the reduction actions of
  * what it parses, the token actions and preeof blocks of the lex blocks it
  * scans with, the functions and iterators these call, and what the parses
- * they start run. See doc/colm/design/global-change-design.md. */
+ * they start run. A parse given a context, restartable or not, is a parse of
+ * a type defined in a context. In what it runs, refuse each value taken out
+ * of a global, and each change that puts a reference value into one: either
+ * would let the global and the context object hold one value, which the
+ * program could change through the global while a parser lent the object
+ * can back up. See doc/colm/design/global-change-design.md. */
 void Compiler::checkRestartable()
 {
-	RestartReach reach;
+	RestartReach restart;
 	for ( LangElSet::Iter lel = restartTypes; lel.lte(); lel++ )
-		reach.type( *lel );
+		restart.type( *lel );
+	restart.walk( langEls );
 
-	long nextType = 0, nextBlock = 0;
-	while ( nextType < reach.types.length() || nextBlock < reach.blocks.length() ) {
-		while ( nextType < reach.types.length() ) {
-			LangEl *lel = reach.types[nextType++];
-
-			for ( LelProdList::Iter prod = lel->prodList; prod.lte(); prod++ ) {
-				reach.block( prod->redBlock );
-				for ( ProdElList::Iter pel = *prod->prodElList; pel.lte(); pel++ )
-					reach.type( pel->langEl );
-			}
-
-			reach.block( lel->transBlock );
-			if ( lel->tokenDef != 0 )
-				reach.lexBlock( langEls, lel->tokenDef->regionSet );
-		}
-
-		while ( nextBlock < reach.blocks.length() ) {
-			CodeBlock *block = reach.blocks[nextBlock++];
-
-			for ( Vector<Function*>::Iter func = block->calls; func.lte(); func++ )
-				reach.block( (*func)->codeBlock );
-			for ( Vector<LangEl*>::Iter lel = block->parses; lel.lte(); lel++ )
-				reach.type( *lel );
-		}
+	/* A type defined in a context is parsed only given an object of it
+	 * (checkContextGiven()). */
+	RestartReach context;
+	for ( LelList::Iter lel = langEls; lel.lte(); lel++ ) {
+		if ( lel->contextIn != 0 )
+			context.type( lel );
 	}
+	context.walk( langEls );
 
 	/* In the order the blocks were compiled, so the error is always the
 	 * same one. */
-	for ( FunctionList::Iter func = functionList; func.lte(); func++ ) {
-		if ( reach.blockSet.find( func->codeBlock ) )
-			reportGlobalUses( func->codeBlock, func );
-	}
-	for ( ProdList::Iter prod = prodList; prod.lte(); prod++ ) {
-		if ( prod->redBlock != 0 && reach.blockSet.find( prod->redBlock ) )
-			reportGlobalUses( prod->redBlock, 0 );
-	}
-	for ( LelList::Iter lel = langEls; lel.lte(); lel++ ) {
-		if ( lel->transBlock != 0 && reach.blockSet.find( lel->transBlock ) )
-			reportGlobalUses( lel->transBlock, 0 );
-	}
-	for ( RegionList::Iter region = regionList; region.lte(); region++ ) {
-		if ( region->preEofBlock != 0 && reach.blockSet.find( region->preEofBlock ) )
-			reportGlobalUses( region->preEofBlock, 0 );
-	}
-}
-
-/* The first use of a global in a block that a restartable parser runs, as
- * an action, or in func, if it is a function's or an iterator's. */
-void Compiler::reportGlobalUses( CodeBlock *block, Function *func )
-{
-	if ( block->globalUses.length() == 0 )
-		return;
-
-	GlobalUse &use = block->globalUses[0];
-	std::ostream &out = error(use.loc) << "cannot ";
-	if ( use.kind == GlobalUse::Change )
-		out << "change " << use.global << ", a global, in ";
-	else if ( use.what.length() == 0 )
-		out << "take " << use.global << ", a global, out in ";
-	else
-		out << "take " << use.what << " out of " << use.global << ", a global, in ";
-
-	if ( func != 0 )
-		out << func->name << ", which an action of a restartable parser runs";
-	else
-		out << "an action of a restartable parser";
-	out << ": keep the data in a context" << endp;
+	for ( FunctionList::Iter func = functionList; func.lte(); func++ )
+		reportGlobalUses( func->codeBlock, func, restart, context );
+	for ( ProdList::Iter prod = prodList; prod.lte(); prod++ )
+		reportGlobalUses( prod->redBlock, 0, restart, context );
+	for ( LelList::Iter lel = langEls; lel.lte(); lel++ )
+		reportGlobalUses( lel->transBlock, 0, restart, context );
+	for ( RegionList::Iter region = regionList; region.lte(); region++ )
+		reportGlobalUses( region->preEofBlock, 0, restart, context );
 }
 
 /*
